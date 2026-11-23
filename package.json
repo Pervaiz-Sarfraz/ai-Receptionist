@@ -1,0 +1,19 @@
+{
+  "name": "ai-receptionist",
+  "version": "1.0.0",
+  "description": "AI Phone/SMS Receptionist & Job-Booking System for Home Services",
+  "private": true,
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev --workspace=server\" \"npm run dev --workspace=client\"",
+    "build": "npm run build --workspace=client",
+    "start": "npm run start --workspace=server",
+    "install:all": "npm install --workspace=server && npm install --workspace=client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

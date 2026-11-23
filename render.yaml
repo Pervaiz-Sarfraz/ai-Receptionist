@@ -1,0 +1,77 @@
+# ============================================================
+#  render.yaml — Deploy BOTH server + client on Render (free)
+#  https://render.com → New → Blueprint → connect your repo
+# ============================================================
+services:
+  # ── Backend API Server ─────────────────────────────────────
+  - type: web
+    name: ai-receptionist-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install --legacy-peer-deps
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: JWT_SECRET
+        generateValue: true          # Render auto-generates a secret
+      - key: USE_GROQ
+        value: "true"
+      - key: GROQ_API_KEY
+        sync: false                  # Set manually in Render dashboard
+      - key: GROQ_MODEL
+        value: llama3-8b-8192
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_PHONE_NUMBER
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: FRONTEND_URL
+        sync: false                  # Set to your Vercel URL after deploy
+      - key: BUSINESS_NAME
+        sync: false
+      - key: BUSINESS_PHONE
+        sync: false
+      - key: BUSINESS_TIMEZONE
+        value: America/New_York
+
+  # ── Frontend (Static Site) ─────────────────────────────────
+  - type: web
+    name: ai-receptionist-ui
+    runtime: static
+    plan: free
+    rootDir: client
+    buildCommand: npm install --legacy-peer-deps && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_URL
+        sync: false                  # Set to your Render API URL

@@ -1,0 +1,81 @@
+const express = require('express');
+const router = express.Router();
+const { getSupabase } = require('../db');
+const { authenticateToken } = require('../middleware/auth');
+const { body, param } = require('express-validator');
+
+router.use(authenticateToken);
+
+// ─── GET calendar events (bookings in calendar view format) ──────────────────
+router.get('/events', async (req, res) => {
+  try {
+    const { start, end } = req.query;
+    const supabase = getSupabase();
+
+    let q = supabase
+      .from('bookings')
+      .select('*, leads(name, phone)')
+      .eq('business_id', req.user.business_id)
+      .not('status', 'eq', 'cancelled');
+
+    if (start) q = q.gte('scheduled_at', start);
+    if (end) q = q.lte('scheduled_at', end);
+
+    const { data, error } = await q.order('scheduled_at');
+    if (error) throw error;
+
+    // Format for calendar component
+    const events = (data || []).map(b => ({
+      id: b.id,
+      title: `${b.service_type} — ${b.leads?.name || b.leads?.phone || 'Customer'}`,
+      start: b.scheduled_at,
+      end: new Date(new Date(b.scheduled_at).getTime() + (b.duration_min || 60) * 60000).toISOString(),
+      status: b.status,
+      urgency: b.urgency,
+      color: b.urgency === 'emergency' ? '#ef4444' : b.urgency === 'urgent' ? '#f59e0b' : '#10b981',
+      booking: b,
+    }));
+
+    res.json({ events });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch calendar events' });
+  }
+});
+
+// ─── GET/POST availability blocks ────────────────────────────────────────────
+router.get('/blocks', async (req, res) => {
+  const supabase = getSupabase();
+  const { data } = await supabase
+    .from('availability_blocks')
+    .select('*')
+    .eq('business_id', req.user.business_id)
+    .order('date');
+  res.json({ blocks: data || [] });
+});
+
+router.post('/blocks', [
+  body('date').notEmpty().matches(/^\d{4}-\d{2}-\d{2}$/),
+  body('start_time').notEmpty(),
+  body('end_time').notEmpty(),
+  body('reason').optional().trim(),
+], async (req, res) => {
+  try {
+    const supabase = getSupabase();
+    const { data, error } = await supabase.from('availability_blocks').insert({
+      ...req.body,
+      business_id: req.user.business_id,
+    }).select().single();
+    if (error) throw error;
+    res.status(201).json(data);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to create block' });
+  }
+});
+
+router.delete('/blocks/:id', async (req, res) => {
+  const supabase = getSupabase();
+  await supabase.from('availability_blocks').delete().eq('id', req.params.id).eq('business_id', req.user.business_id);
+  res.json({ success: true });
+});
+
+module.exports = router;
