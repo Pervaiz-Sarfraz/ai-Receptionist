@@ -10,12 +10,24 @@ const logger = require('../utils/logger');
 // ─── Helper: get business by Twilio phone number ────────────────────────────
 async function getBusinessByPhone(toNumber) {
   const supabase = getSupabase();
-  const { data, error } = await supabase
+  const { data } = await supabase
     .from('businesses')
     .select('*')
     .eq('phone', toNumber)
     .single();
-  return data;
+  if (data) return data;
+
+  // Fallback for single-tenant / dev testing when TWILIO_PHONE_NUMBER is used
+  if (toNumber && toNumber === process.env.TWILIO_PHONE_NUMBER) {
+    const { data: fallback } = await supabase
+      .from('businesses')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .single();
+    return fallback || null;
+  }
+  return null;
 }
 
 // ─── Helper: get or create lead ─────────────────────────────────────────────
@@ -87,16 +99,19 @@ router.post('/voice/inbound', async (req, res) => {
 
   try {
     const { To, From, CallSid } = req.body;
-    const business = await getBusinessByPhone(To);
+    const isOutboundTest = From && From === process.env.TWILIO_PHONE_NUMBER;
+    const businessPhone = isOutboundTest ? From : To;
+    const customerPhone = isOutboundTest ? To : From;
+    const business = await getBusinessByPhone(businessPhone);
 
     if (!business) {
-      logger.warn(`No business found for phone: ${To}`);
+      logger.warn(`No business found for phone: ${businessPhone}`);
       res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>Sorry, this number is not configured. Goodbye.</Say><Hangup/></Response>`);
       return;
     }
 
     const supabase = getSupabase();
-    const lead = await getOrCreateLead(business.id, From);
+    const lead = await getOrCreateLead(business.id, customerPhone);
 
     // Create call record
     const { data: call } = await supabase
@@ -105,9 +120,9 @@ router.post('/voice/inbound', async (req, res) => {
         business_id: business.id,
         lead_id: lead.id,
         call_sid: CallSid,
-        from_number: From,
-        to_number: To,
-        direction: 'inbound',
+        from_number: customerPhone,
+        to_number: businessPhone,
+        direction: isOutboundTest ? 'outbound' : 'inbound',
         status: 'in-progress',
       })
       .select()
@@ -142,7 +157,8 @@ router.post('/voice/gather', async (req, res) => {
 
   try {
     const { CallSid, SpeechResult, To, From } = req.body;
-    const business = await getBusinessByPhone(To);
+    const isOutboundTest = From && From === process.env.TWILIO_PHONE_NUMBER;
+    const business = await getBusinessByPhone(isOutboundTest ? From : To);
     if (!business) return res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>`);
 
     const supabase = getSupabase();
@@ -243,11 +259,12 @@ router.post('/voice/status', async (req, res) => {
 
     const business = call.businesses;
     const lead = call.leads;
+    const customerPhone = call.from_number || From;
 
     // Missed call → send automatic text-back
     if (missed && !call.textback_sent) {
-      const textback = await generateMissedCallText(business, From);
-      await sendSMS({ to: From, body: textback });
+      const textback = await generateMissedCallText(business, customerPhone);
+      await sendSMS({ to: customerPhone, body: textback });
 
       await supabase.from('calls').update({ textback_sent: true }).eq('id', call.id);
 
@@ -256,7 +273,7 @@ router.post('/voice/status', async (req, res) => {
         lead_id: lead?.id,
         call_id: call.id,
         from_number: business.phone,
-        to_number: From,
+        to_number: customerPhone,
         body: textback,
         direction: 'outbound',
         type: 'missed_call',

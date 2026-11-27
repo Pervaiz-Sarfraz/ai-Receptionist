@@ -2,11 +2,12 @@ const express = require('express');
 const router = express.Router();
 const { getSupabase } = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const { listGoogleEvents } = require('../services/calendar');
 const { body, param } = require('express-validator');
 
 router.use(authenticateToken);
 
-// ─── GET calendar events (bookings in calendar view format) ──────────────────
+// ─── GET calendar events (bookings + Google Calendar events) ──────────────────
 router.get('/events', async (req, res) => {
   try {
     const { start, end } = req.query;
@@ -21,20 +22,46 @@ router.get('/events', async (req, res) => {
     if (start) q = q.gte('scheduled_at', start);
     if (end) q = q.lte('scheduled_at', end);
 
-    const { data, error } = await q.order('scheduled_at');
+    const [{ data, error }, googleItems] = await Promise.all([
+      q.order('scheduled_at'),
+      listGoogleEvents({ businessId: req.user.business_id, timeMin: start, timeMax: end }),
+    ]);
     if (error) throw error;
 
-    // Format for calendar component
-    const events = (data || []).map(b => ({
+    const syncedGoogleIds = new Set((data || []).map(b => b.google_event_id).filter(Boolean));
+
+    // Format local bookings
+    const bookingEvents = (data || []).map(b => ({
       id: b.id,
       title: `${b.service_type} — ${b.leads?.name || b.leads?.phone || 'Customer'}`,
       start: b.scheduled_at,
       end: new Date(new Date(b.scheduled_at).getTime() + (b.duration_min || 60) * 60000).toISOString(),
       status: b.status,
       urgency: b.urgency,
+      source: 'booking',
       color: b.urgency === 'emergency' ? '#ef4444' : b.urgency === 'urgent' ? '#f59e0b' : '#10b981',
       booking: b,
     }));
+
+    // Format Google Calendar events (skip ones already represented by a local booking)
+    const googleEvents = (googleItems || [])
+      .filter(g => !syncedGoogleIds.has(g.id))
+      .map(g => ({
+        id: `gcal-${g.id}`,
+        title: g.summary || '(No title)',
+        start: g.start?.dateTime || g.start?.date,
+        end: g.end?.dateTime || g.end?.date,
+        allDay: Boolean(g.start?.date && !g.start?.dateTime),
+        source: 'google',
+        color: '#6366f1',
+        description: g.description,
+        location: g.location,
+      }))
+      .filter(e => e.start);
+
+    const events = [...bookingEvents, ...googleEvents].sort(
+      (a, b) => new Date(a.start) - new Date(b.start)
+    );
 
     res.json({ events });
   } catch (err) {

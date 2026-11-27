@@ -12,12 +12,14 @@ router.get('/', async (req, res) => {
     const supabase = getSupabase();
     const { data, error } = await supabase
       .from('businesses')
-      .select('id, name, phone, email, address, timezone, hours_start, hours_end, business_days, service_types, knowledge_base, greeting, subscription_tier')
+      .select('id, name, phone, email, address, timezone, hours_start, hours_end, business_days, service_types, knowledge_base, greeting, subscription_tier, google_tokens')
       .eq('id', req.user.business_id)
       .single();
 
     if (error) throw error;
-    res.json(data);
+
+    const { google_tokens, ...safeData } = data;
+    res.json({ ...safeData, google_connected: Boolean(google_tokens) });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch business settings' });
   }

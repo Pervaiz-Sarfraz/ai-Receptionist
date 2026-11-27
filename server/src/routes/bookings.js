@@ -119,15 +119,19 @@ router.post('/', [
     // Update lead status
     await supabase.from('leads').update({ status: 'booked' }).eq('id', lead_id);
 
-    // Send confirmation SMS
+    // Send confirmation SMS (non-fatal if Twilio trial rejects unverified number)
     if (lead.phone) {
-      const confirmSMS = generateConfirmationSMS(business, booking, lead);
-      await sendSMS({ to: lead.phone, body: confirmSMS });
-      await supabase.from('messages').insert({
-        business_id: businessId, lead_id, booking_id: booking.id,
-        from_number: business.phone, to_number: lead.phone,
-        body: confirmSMS, direction: 'outbound', type: 'confirmation', status: 'sent',
-      });
+      try {
+        const confirmSMS = generateConfirmationSMS(business, booking, lead);
+        await sendSMS({ to: lead.phone, body: confirmSMS });
+        await supabase.from('messages').insert({
+          business_id: businessId, lead_id, booking_id: booking.id,
+          from_number: business.phone, to_number: lead.phone,
+          body: confirmSMS, direction: 'outbound', type: 'confirmation', status: 'sent',
+        });
+      } catch (smsErr) {
+        logger.warn(`Confirmation SMS skipped/failed for ${lead.phone}: ${smsErr.message}`);
+      }
     }
 
     // Schedule reminder

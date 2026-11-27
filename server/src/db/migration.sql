@@ -27,12 +27,12 @@ create table if not exists businesses (
   updated_at      timestamptz default now()
 );
 
--- ─── Users (Business Owners / Staff) ────────────────────────
+-- ─── Users (Business Owners / Staff — Linked to Supabase auth.users) ──
 create table if not exists users (
-  id              uuid primary key default uuid_generate_v4(),
+  id              uuid primary key references auth.users(id) on delete cascade,
   business_id     uuid references businesses(id) on delete cascade,
   email           text unique not null,
-  password_hash   text not null,
+  password_hash   text,
   name            text,
   role            text default 'owner' check (role in ('owner','admin','staff')),
   created_at      timestamptz default now()

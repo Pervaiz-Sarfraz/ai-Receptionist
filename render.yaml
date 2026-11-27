@@ -24,7 +24,7 @@ services:
       - key: GROQ_API_KEY
         sync: false                  # Set manually in Render dashboard
       - key: GROQ_MODEL
-        value: llama3-8b-8192
+        value: openai/gpt-oss-120b
       - key: TWILIO_ACCOUNT_SID
         sync: false
       - key: TWILIO_AUTH_TOKEN

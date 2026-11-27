@@ -63,7 +63,8 @@ export default function CalendarPage() {
                       className="text-xs rounded px-1.5 py-0.5 text-white font-medium truncate"
                       style={{ backgroundColor: e.color }}
                       title={e.title}>
-                      {format(new Date(e.start), 'h:mm a')} {e.booking?.leads?.name || e.title.split('—')[1]}
+                      {e.allDay ? 'All day ' : `${format(new Date(e.start), 'h:mm a')} `}
+                      {e.booking?.leads?.name || e.title}
                     </div>
                   ))}
                   {dayEvents.length > 3 && (
@@ -81,6 +82,7 @@ export default function CalendarPage() {
         <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-red-500" /> Emergency</span>
         <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-amber-500" /> Urgent</span>
         <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-emerald-500" /> Normal</span>
+        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-indigo-500" /> Google Calendar</span>
       </div>
     </div>
   )

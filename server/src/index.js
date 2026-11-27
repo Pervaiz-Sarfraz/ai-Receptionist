@@ -29,6 +29,10 @@ const smsRoutes    = require('./routes/sms');
 const app = express();
 const server = http.createServer(app);
 
+// ─── Trust proxy (required for ngrok / reverse proxies) ────────────────────
+// Without this, express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
+app.set('trust proxy', 1);
+
 // ─── Socket.IO (real-time dashboard updates) ───────────────────────────────
 const io = new Server(server, {
   cors: {
@@ -96,7 +100,11 @@ const webhookLimiter = rateLimit({
   max: 100, // Twilio can send many webhooks per minute
 });
 
-app.use(generalLimiter);
+// Apply general limiter to all routes EXCEPT webhooks (they have their own limiter)
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/webhooks')) return next();
+  return generalLimiter(req, res, next);
+});
 
 // ─── Body Parsing ───────────────────────────────────────────────────────────
 // Raw body needed for Twilio signature validation

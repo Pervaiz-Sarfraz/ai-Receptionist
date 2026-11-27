@@ -20,6 +20,19 @@ export default function SettingsPage() {
   const [form, setForm] = useState(null)
   useEffect(() => { if (business) setForm({ ...business }) }, [business])
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const googleStatus = params.get('google')
+    if (googleStatus === 'connected') {
+      toast.success('✅ Google Calendar connected!')
+      qc.invalidateQueries(['business'])
+      window.history.replaceState({}, '', '/settings')
+    } else if (googleStatus === 'error') {
+      toast.error('❌ Google Calendar connection was cancelled or failed.')
+      window.history.replaceState({}, '', '/settings')
+    }
+  }, [qc])
+
   const save = useMutation({
     mutationFn: (data) => api.patch('/business', data),
     onSuccess: (res) => {
@@ -166,10 +179,10 @@ export default function SettingsPage() {
             </div>
             <button onClick={connectGoogle} className="btn-secondary flex items-center gap-2 flex-shrink-0">
               <Link2 size={15} />
-              {business?.google_tokens ? 'Reconnect' : 'Connect'}
+              {business?.google_connected ? 'Reconnect' : 'Connect'}
             </button>
           </div>
-          {business?.google_tokens && (
+          {business?.google_connected && (
             <p className="mt-2 text-sm text-emerald-600">✅ Google Calendar connected</p>
           )}
         </div>

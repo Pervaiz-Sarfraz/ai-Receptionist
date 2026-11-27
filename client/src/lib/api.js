@@ -1,8 +1,12 @@
 import axios from 'axios'
 import { useAuthStore } from '../stores/authStore'
 
+const API_BASE = import.meta.env.VITE_API_URL
+  ? `${import.meta.env.VITE_API_URL.replace(/\/$/, '')}/api`
+  : '/api'
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE,
   timeout: 15000,
   headers: { 'Content-Type': 'application/json' },
 })
@@ -14,11 +18,12 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-// Handle 401 globally
+// Handle 401 globally (skip login/register endpoints so error toasts display without reloading)
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    const url = err.config?.url || ''
+    if (err.response?.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/register')) {
       useAuthStore.getState().logout()
     }
     return Promise.reject(err)

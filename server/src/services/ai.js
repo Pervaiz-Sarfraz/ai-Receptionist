@@ -1,4 +1,4 @@
-const { getSupabase } = require('./index');
+const { getSupabase } = require('../db');
 const logger = require('../utils/logger');
 
 /**

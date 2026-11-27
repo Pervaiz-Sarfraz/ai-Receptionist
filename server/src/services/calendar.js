@@ -260,10 +260,44 @@ async function createCalendarEvent({ businessId, booking, lead }) {
   }
 }
 
+/**
+ * List events from the business's connected Google Calendar
+ */
+async function listGoogleEvents({ businessId, timeMin, timeMax }) {
+  try {
+    const supabase = getSupabase();
+    const { data: business } = await supabase
+      .from('businesses')
+      .select('google_tokens')
+      .eq('id', businessId)
+      .single();
+
+    if (!business?.google_tokens) return [];
+
+    const auth = await getOAuth2Client(businessId);
+    const calendar = google.calendar({ version: 'v3', auth });
+
+    const response = await calendar.events.list({
+      calendarId: process.env.GOOGLE_CALENDAR_ID || 'primary',
+      timeMin: timeMin ? new Date(timeMin).toISOString() : undefined,
+      timeMax: timeMax ? new Date(timeMax).toISOString() : undefined,
+      singleEvents: true,
+      orderBy: 'startTime',
+      maxResults: 250,
+    });
+
+    return response.data.items || [];
+  } catch (err) {
+    logger.warn('Failed to list Google Calendar events:', err.message);
+    return [];
+  }
+}
+
 module.exports = {
   getAuthUrl,
   exchangeCode,
   checkAvailability,
   getAvailableSlots,
   createCalendarEvent,
+  listGoogleEvents,
 };

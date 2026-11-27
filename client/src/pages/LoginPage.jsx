@@ -1,27 +1,62 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
 import api from '../lib/api'
 import toast from 'react-hot-toast'
-import { Zap, Eye, EyeOff } from 'lucide-react'
+import { Zap, Eye, EyeOff, Loader2 } from 'lucide-react'
 
 export default function LoginPage() {
   const [form, setForm] = useState({ email: '', password: '' })
   const [loading, setLoading] = useState(false)
   const [showPass, setShowPass] = useState(false)
-  const { setAuth } = useAuthStore()
+  const { setAuth, token } = useAuthStore()
   const navigate = useNavigate()
+
+  // If already logged in, redirect immediately without page reload
+  useEffect(() => {
+    if (window.location.hash.includes('type=recovery')) {
+      navigate(`/reset-password${window.location.hash}`, { replace: true })
+      return
+    }
+    if (token) navigate('/dashboard', { replace: true })
+  }, [token, navigate])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (loading) return
     setLoading(true)
+
+    const toastId = toast.loading('Signing in…')
+
     try {
       const { data } = await api.post('/auth/login', form)
+
       setAuth(data)
-      toast.success(`Welcome back, ${data.user.name}!`)
-      navigate('/dashboard')
+
+      toast.success(`Welcome back, ${data.user.name}! 🎉`, { id: toastId, duration: 4000 })
+
+      // Use navigate (SPA routing) — no page reload
+      navigate('/dashboard', { replace: true })
     } catch (err) {
-      toast.error(err.response?.data?.error || 'Login failed')
+      const status = err.response?.status
+      const message = err.response?.data?.error
+
+      // Show detailed API error info in toast
+      if (status === 401) {
+        toast.error(`❌ ${message || 'Invalid email or password'}`, { id: toastId, duration: 5000 })
+      } else if (status === 404) {
+        toast.error(`❌ Account not found. Please register first.`, { id: toastId, duration: 5000 })
+      } else if (status === 400) {
+        const errors = err.response?.data?.errors
+        const detail = errors?.map(e => e.msg).join(', ') || message
+        toast.error(`⚠️ ${detail}`, { id: toastId, duration: 5000 })
+      } else if (status >= 500) {
+        toast.error(`🔴 Server error (${status}): ${message || 'Please try again'}`, { id: toastId, duration: 6000 })
+      } else if (!err.response) {
+        toast.error('🔌 Cannot reach server. Is the backend running on port 5000?', { id: toastId, duration: 6000 })
+      } else {
+        toast.error(`Login failed (${status}): ${message || 'Unknown error'}`, { id: toastId, duration: 5000 })
+      }
     } finally {
       setLoading(false)
     }
@@ -46,15 +81,21 @@ export default function LoginPage() {
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
               <input
-                type="email" required
+                type="email" required autoComplete="email"
                 value={form.email}
                 onChange={e => setForm(f => ({ ...f, email: e.target.value }))}
                 className="input"
                 placeholder="you@example.com"
+                disabled={loading}
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+              <div className="flex justify-between items-center mb-1">
+                <label className="block text-sm font-medium text-gray-700">Password</label>
+                <Link to="/forgot-password" className="text-xs text-brand-600 hover:underline">
+                  Forgot password?
+                </Link>
+              </div>
               <div className="relative">
                 <input
                   type={showPass ? 'text' : 'password'} required
@@ -62,6 +103,8 @@ export default function LoginPage() {
                   onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
                   className="input pr-10"
                   placeholder="••••••••"
+                  autoComplete="current-password"
+                  disabled={loading}
                 />
                 <button type="button" onClick={() => setShowPass(s => !s)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
@@ -69,8 +112,8 @@ export default function LoginPage() {
                 </button>
               </div>
             </div>
-            <button type="submit" disabled={loading} className="btn-primary w-full py-2.5 mt-2">
-              {loading ? 'Signing in…' : 'Sign in'}
+            <button type="submit" disabled={loading} className="btn-primary w-full py-2.5 mt-2 flex items-center justify-center gap-2">
+              {loading ? <><Loader2 size={16} className="animate-spin" /> Signing in…</> : 'Sign in'}
             </button>
           </form>
           <p className="text-center text-sm text-gray-500 mt-4">
