@@ -1,11 +1,21 @@
 const express = require('express');
 const router = express.Router();
 const { getSupabase } = require('../db');
-const { validateTwilioSignature, sendSMS, generateCallTwiML, generateGatherTwiML, generateHangupTwiML } = require('../services/twilio');
+const { requireTwilioSignature, sendSMS, generateCallTwiML, generateGatherTwiML, generateHangupTwiML } = require('../services/twilio');
 const { processMessage, extractJobData, summarizeCall, generateMissedCallText, generateConfirmationSMS } = require('../services/ai');
 const { checkAvailability, createCalendarEvent } = require('../services/calendar');
 const { scheduleFollowups } = require('../services/scheduler');
 const logger = require('../utils/logger');
+
+// Verify Twilio cryptographic signature on all webhook endpoints
+router.use(requireTwilioSignature);
+
+/** Normalize phones so +1..., 1..., and bare digits still match. */
+function normalizePhone(phone) {
+  if (!phone) return '';
+  const digits = String(phone).replace(/\D/g, '');
+  return digits;
+}
 
 // ─── Helper: get business by Twilio phone number ────────────────────────────
 async function getBusinessByPhone(toNumber) {
@@ -14,17 +24,26 @@ async function getBusinessByPhone(toNumber) {
     .from('businesses')
     .select('*')
     .eq('phone', toNumber)
-    .single();
+    .maybeSingle();
   if (data) return data;
 
+  // Match ignoring formatting (+, spaces, dashes)
+  const want = normalizePhone(toNumber);
+  if (want) {
+    const { data: all } = await supabase.from('businesses').select('*');
+    const match = (all || []).find((b) => normalizePhone(b.phone) === want);
+    if (match) return match;
+  }
+
   // Fallback for single-tenant / dev testing when TWILIO_PHONE_NUMBER is used
-  if (toNumber && toNumber === process.env.TWILIO_PHONE_NUMBER) {
+  const twilioPhone = process.env.TWILIO_PHONE_NUMBER;
+  if (toNumber && (toNumber === twilioPhone || normalizePhone(toNumber) === normalizePhone(twilioPhone))) {
     const { data: fallback } = await supabase
       .from('businesses')
       .select('*')
       .order('created_at', { ascending: false })
       .limit(1)
-      .single();
+      .maybeSingle();
     return fallback || null;
   }
   return null;
@@ -38,14 +57,15 @@ async function getOrCreateLead(businessId, phone, name = null) {
     .select('*')
     .eq('business_id', businessId)
     .eq('phone', phone)
-    .single();
+    .maybeSingle();
 
   if (!lead) {
-    const { data: newLead } = await supabase
+    const { data: newLead, error } = await supabase
       .from('leads')
       .insert({ business_id: businessId, phone, name, source: 'call' })
       .select()
       .single();
+    if (error) throw new Error(`Lead create failed: ${error.message}`);
     lead = newLead;
   }
   return lead;
@@ -112,9 +132,12 @@ router.post('/voice/inbound', async (req, res) => {
 
     const supabase = getSupabase();
     const lead = await getOrCreateLead(business.id, customerPhone);
+    if (!lead) {
+      throw new Error(`Failed to get/create lead for ${customerPhone}`);
+    }
 
-    // Create call record
-    const { data: call } = await supabase
+    // Create call record (upsert-friendly if Twilio retries the same CallSid)
+    let { data: call, error: callErr } = await supabase
       .from('calls')
       .insert({
         business_id: business.id,
@@ -128,23 +151,43 @@ router.post('/voice/inbound', async (req, res) => {
       .select()
       .single();
 
+    if (callErr || !call) {
+      const { data: existing } = await supabase
+        .from('calls')
+        .select('*')
+        .eq('call_sid', CallSid)
+        .maybeSingle();
+      call = existing;
+      if (!call) throw new Error(callErr?.message || 'Failed to create call record');
+    }
+
     // Emit to dashboard
     emitUpdate(req.app, business.id, 'call:new', { call, lead });
 
-    // Create a conversation for this call
-    await supabase.from('conversations').insert({
-      business_id: business.id,
-      lead_id: lead.id,
-      call_id: call.id,
-      channel: 'call',
-      messages: [],
-      state: { callSid: CallSid },
-    });
+    // Create a conversation for this call (skip if one already exists for this call)
+    const { data: existingConvo } = await supabase
+      .from('conversations')
+      .select('id')
+      .eq('call_id', call.id)
+      .maybeSingle();
+
+    if (!existingConvo) {
+      const { error: convoErr } = await supabase.from('conversations').insert({
+        business_id: business.id,
+        lead_id: lead.id,
+        call_id: call.id,
+        channel: 'call',
+        messages: [],
+        state: { callSid: CallSid },
+      });
+      if (convoErr) throw new Error(`Conversation create failed: ${convoErr.message}`);
+    }
 
     const greeting = business.greeting || `Thank you for calling ${business.name}! How can I help you today?`;
+    logger.info(`Voice inbound OK business=${business.name} from=${customerPhone} callSid=${CallSid}`);
     res.send(generateCallTwiML({ action: 'greet', businessName: business.name, greeting }));
   } catch (err) {
-    logger.error('Voice inbound error:', err.message);
+    logger.error(`Voice inbound error: ${err.message}`, { stack: err.stack });
     res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>We're experiencing technical difficulties. Please call back shortly.</Say><Hangup/></Response>`);
   }
 });
@@ -226,7 +269,7 @@ router.post('/voice/gather', async (req, res) => {
     }
 
   } catch (err) {
-    logger.error('Voice gather error:', err.message);
+    logger.error(`Voice gather error: ${err.message}`, { stack: err.stack });
     res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>I'm having trouble right now. Someone will call you back shortly. Goodbye.</Say><Hangup/></Response>`);
   }
 });

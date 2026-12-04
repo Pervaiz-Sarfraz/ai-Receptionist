@@ -1,14 +1,20 @@
 const express = require('express');
 const router = express.Router();
 const { getSupabase } = require('../db');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requireRole } = require('../middleware/auth');
 const { listGoogleEvents } = require('../services/calendar');
-const { body, param } = require('express-validator');
+const { body, param, query, validationResult } = require('express-validator');
 
 router.use(authenticateToken);
 
 // ─── GET calendar events (bookings + Google Calendar events) ──────────────────
-router.get('/events', async (req, res) => {
+router.get('/events', [
+  query('start').optional().isISO8601(),
+  query('end').optional().isISO8601(),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const { start, end } = req.query;
     const supabase = getSupabase();
@@ -80,17 +86,26 @@ router.get('/blocks', async (req, res) => {
   res.json({ blocks: data || [] });
 });
 
-router.post('/blocks', [
+router.post('/blocks', requireRole('owner', 'admin'), [
   body('date').notEmpty().matches(/^\d{4}-\d{2}-\d{2}$/),
-  body('start_time').notEmpty(),
-  body('end_time').notEmpty(),
-  body('reason').optional().trim(),
+  body('start_time').notEmpty().matches(/^\d{2}:\d{2}(:\d{2})?$/),
+  body('end_time').notEmpty().matches(/^\d{2}:\d{2}(:\d{2})?$/),
+  body('type').optional().isIn(['blocked', 'available_override']),
+  body('reason').optional().trim().isLength({ max: 200 }),
 ], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const supabase = getSupabase();
+    const { date, start_time, end_time, type, reason } = req.body;
     const { data, error } = await supabase.from('availability_blocks').insert({
-      ...req.body,
       business_id: req.user.business_id,
+      date,
+      start_time,
+      end_time,
+      type: type || 'blocked',
+      reason: reason || null,
     }).select().single();
     if (error) throw error;
     res.status(201).json(data);
@@ -99,7 +114,10 @@ router.post('/blocks', [
   }
 });
 
-router.delete('/blocks/:id', async (req, res) => {
+router.delete('/blocks/:id', requireRole('owner', 'admin'), [param('id').isUUID()], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   const supabase = getSupabase();
   await supabase.from('availability_blocks').delete().eq('id', req.params.id).eq('business_id', req.user.business_id);
   res.json({ success: true });

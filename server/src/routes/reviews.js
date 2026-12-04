@@ -1,10 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const { getSupabase } = require('../db');
-const { body } = require('express-validator');
+const { body, param, validationResult } = require('express-validator');
 
 // ─── GET review form (public — for customer) ─────────────────────────────────
-router.get('/:token', async (req, res) => {
+router.get('/:token', [param('token').isUUID()], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const supabase = getSupabase();
     const { data: review } = await supabase
@@ -28,9 +31,13 @@ router.get('/:token', async (req, res) => {
 
 // ─── POST submit review (public) ─────────────────────────────────────────────
 router.post('/:token', [
+  param('token').isUUID(),
   body('rating').isInt({ min: 1, max: 5 }),
-  body('feedback').optional().trim(),
+  body('feedback').optional().trim().isLength({ max: 2000 }),
 ], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const supabase = getSupabase();
     const { rating, feedback } = req.body;

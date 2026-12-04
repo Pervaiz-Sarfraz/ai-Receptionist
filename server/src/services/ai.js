@@ -28,16 +28,32 @@ function getAIClient() {
  */
 async function chatCompletion({ messages, temperature = 0.4, maxTokens = 500 }) {
   const { type, client } = getAIClient();
-  const model = type === 'groq' ? process.env.GROQ_MODEL : process.env.OPENAI_MODEL;
+  const model = type === 'groq'
+    ? (process.env.GROQ_MODEL || 'openai/gpt-oss-20b')
+    : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
 
-  const response = await client.chat.completions.create({
-    model: model || (type === 'groq' ? 'llama3-8b-8192' : 'gpt-4o-mini'),
+  const params = {
+    model,
     messages,
     temperature,
     max_tokens: maxTokens,
-  });
+  };
 
-  return response.choices[0].message.content.trim();
+  // Reasoning models (gpt-oss-*) can spend the whole max_tokens budget on
+  // thinking and return empty content — keep reasoning low for voice/SMS latency.
+  if (type === 'groq' && String(model).includes('gpt-oss')) {
+    params.reasoning_effort = 'low';
+  }
+
+  const response = await client.chat.completions.create(params);
+  const content = (response.choices?.[0]?.message?.content || '').trim();
+
+  if (!content) {
+    logger.warn(`AI returned empty content (model=${model}). Using fallback reply.`);
+    return "Sorry, I didn't catch that. Could you please repeat that?";
+  }
+
+  return content;
 }
 
 /**

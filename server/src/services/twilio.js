@@ -17,17 +17,28 @@ function getTwilioClient() {
  * Validate Twilio webhook signature (security)
  */
 function validateTwilioSignature(req) {
-  if (process.env.NODE_ENV === 'development') return true; // Skip in dev
+  if (process.env.NODE_ENV === 'development' && process.env.SKIP_TWILIO_SIGNATURE === 'true') {
+    return true;
+  }
 
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
   const signature = req.headers['x-twilio-signature'];
-  const url = `${process.env.NGROK_URL}${req.originalUrl}`;
+  const base = webhookBaseUrl() || `${req.protocol}://${req.get('host')}`;
+  if (!authToken || !signature || !base) return false;
 
-  return twilio.validateRequest(
-    process.env.TWILIO_AUTH_TOKEN,
-    signature,
-    url,
-    req.body
-  );
+  const url = `${base}${req.originalUrl}`;
+  return twilio.validateRequest(authToken, signature, url, req.body || {});
+}
+
+/**
+ * Express middleware enforcing Twilio webhook signature validation.
+ */
+function requireTwilioSignature(req, res, next) {
+  if (!validateTwilioSignature(req)) {
+    logger.warn(`Rejected invalid Twilio signature for ${req.originalUrl}`);
+    return res.status(403).type('text/plain').send('Forbidden');
+  }
+  next();
 }
 
 /**
@@ -52,17 +63,28 @@ async function sendSMS({ to, body, mediaUrl }) {
   }
 }
 
+/** Public base URL Twilio should call back (ngrok in dev, FRONTEND/API host in prod). */
+function webhookBaseUrl() {
+  return (process.env.NGROK_URL || process.env.PUBLIC_URL || '').replace(/\/$/, '');
+}
+
+function voiceGatherAction() {
+  const base = webhookBaseUrl();
+  return base ? `${base}/api/webhooks/voice/gather` : '/api/webhooks/voice/gather';
+}
+
 /**
  * Generate TwiML for inbound call handling
  */
 function generateCallTwiML({ action, businessName, greeting }) {
   const VoiceResponse = twilio.twiml.VoiceResponse;
   const response = new VoiceResponse();
+  const gatherAction = voiceGatherAction();
 
   if (action === 'greet') {
     const gather = response.gather({
       input: 'speech dtmf',
-      action: '/api/webhooks/voice/gather',
+      action: gatherAction,
       method: 'POST',
       timeout: 5,
       speechTimeout: 'auto',
@@ -74,7 +96,7 @@ function generateCallTwiML({ action, businessName, greeting }) {
     }, greeting || `Thank you for calling ${businessName}. How can I help you today?`);
 
     // If they don't respond
-    response.redirect({ method: 'POST' }, '/api/webhooks/voice/gather');
+    response.redirect({ method: 'POST' }, gatherAction);
   }
 
   return response.toString();
@@ -83,24 +105,24 @@ function generateCallTwiML({ action, businessName, greeting }) {
 /**
  * Generate TwiML to say something and gather next input
  */
-function generateGatherTwiML({ message, action = '/api/webhooks/voice/gather' }) {
+function generateGatherTwiML({ message, action }) {
   const VoiceResponse = twilio.twiml.VoiceResponse;
   const response = new VoiceResponse();
+  const gatherAction = action || voiceGatherAction();
 
   const gather = response.gather({
     input: 'speech',
-    action,
+    action: gatherAction,
     method: 'POST',
     timeout: 5,
     speechTimeout: 'auto',
     language: 'en-US',
   });
 
-  gather.say({ voice: 'Polly.Joanna', language: 'en-US' }, message);
+  gather.say({ voice: 'Polly.Joanna', language: 'en-US' }, message || "Sorry, I didn't catch that. How can I help you?");
 
-  // Fallback if no input
-  response.say({ voice: 'Polly.Joanna' }, "I didn't catch that. Please hold while I connect you.");
-  response.hangup();
+  // Fallback if no input — re-gather instead of hanging up
+  response.redirect({ method: 'POST' }, gatherAction);
 
   return response.toString();
 }
@@ -151,6 +173,7 @@ async function lookupPhone(phoneNumber) {
 module.exports = {
   getTwilioClient,
   validateTwilioSignature,
+  requireTwilioSignature,
   sendSMS,
   generateCallTwiML,
   generateGatherTwiML,

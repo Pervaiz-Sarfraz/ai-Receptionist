@@ -14,13 +14,19 @@ export function getSocket() {
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionAttempts: 5,
+      auth: (cb) => {
+        cb({ token: useAuthStore.getState().token })
+      },
     })
   }
   return socket
 }
 
 export function connectSocket(businessId) {
+  const token = useAuthStore.getState().token
+  if (!token) return null
   const s = getSocket()
+  s.auth = { token }
   if (!s.connected) {
     s.connect()
     s.emit('join:business', businessId)

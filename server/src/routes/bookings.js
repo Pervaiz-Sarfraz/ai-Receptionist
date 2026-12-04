@@ -5,7 +5,7 @@ const { sendSMS } = require('../services/twilio');
 const { createCalendarEvent, checkAvailability, getAvailableSlots } = require('../services/calendar');
 const { generateConfirmationSMS, generateReminderSMS } = require('../services/ai');
 const { scheduleFollowups } = require('../services/scheduler');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requireRole } = require('../middleware/auth');
 const { body, validationResult, param, query } = require('express-validator');
 const logger = require('../utils/logger');
 
@@ -20,8 +20,13 @@ router.get('/', [
   query('limit').optional().isInt({ min: 1, max: 100 }),
   query('page').optional().isInt({ min: 1 }),
 ], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
-    const { status, from, to, limit = 20, page = 1 } = req.query;
+    const { status, from, to } = req.query;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const businessId = req.user.business_id;
     const supabase = getSupabase();
 
@@ -47,7 +52,9 @@ router.get('/', [
 });
 
 // ─── GET single booking ──────────────────────────────────────────────────────
-router.get('/:id', async (req, res) => {
+router.get('/:id', [param('id').isUUID()], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
   try {
     const supabase = getSupabase();
     const { data, error } = await supabase
@@ -89,8 +96,13 @@ router.post('/', [
       return res.status(409).json({ error: `Time slot unavailable: ${avail.reason}` });
     }
 
-    // Get lead info
-    const { data: lead } = await supabase.from('leads').select('*').eq('id', lead_id).single();
+    // Get lead info (scoped to authenticated user's business to prevent IDOR)
+    const { data: lead } = await supabase
+      .from('leads')
+      .select('*')
+      .eq('id', lead_id)
+      .eq('business_id', businessId)
+      .single();
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     // Create booking
@@ -116,8 +128,8 @@ router.post('/', [
     const eventId = await createCalendarEvent({ businessId, booking, lead });
     if (eventId) await supabase.from('bookings').update({ google_event_id: eventId }).eq('id', booking.id);
 
-    // Update lead status
-    await supabase.from('leads').update({ status: 'booked' }).eq('id', lead_id);
+    // Update lead status (scoped to business)
+    await supabase.from('leads').update({ status: 'booked' }).eq('id', lead_id).eq('business_id', businessId);
 
     // Send confirmation SMS (non-fatal if Twilio trial rejects unverified number)
     if (lead.phone) {
@@ -156,11 +168,15 @@ router.post('/', [
 
 // ─── PATCH update booking ────────────────────────────────────────────────────
 router.patch('/:id', [
+  param('id').isUUID(),
   body('status').optional().isIn(['pending', 'confirmed', 'in_progress', 'completed', 'cancelled', 'no_show']),
   body('scheduled_at').optional().isISO8601(),
   body('final_cost').optional().isNumeric(),
-  body('notes').optional().trim(),
+  body('notes').optional().trim().isLength({ max: 2000 }),
 ], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const supabase = getSupabase();
     const allowedFields = ['status', 'scheduled_at', 'final_cost', 'notes', 'description', 'address', 'urgency', 'duration_min'];
@@ -202,7 +218,10 @@ router.patch('/:id', [
 });
 
 // ─── DELETE (cancel) booking ─────────────────────────────────────────────────
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireRole('owner', 'admin'), [param('id').isUUID()], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const supabase = getSupabase();
     const { error } = await supabase
@@ -239,7 +258,10 @@ router.get('/availability/slots', [
 });
 
 // ─── POST send manual reminder ───────────────────────────────────────────────
-router.post('/:id/remind', async (req, res) => {
+router.post('/:id/remind', [param('id').isUUID()], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+
   try {
     const supabase = getSupabase();
     const { data: booking } = await supabase

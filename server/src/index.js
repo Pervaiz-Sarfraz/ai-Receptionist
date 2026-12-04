@@ -12,6 +12,7 @@ const path = require('path');
 const logger = require('./utils/logger');
 const { initializeDatabase } = require('./db');
 const { startFollowupCron } = require('./services/scheduler');
+const { authenticateSocket } = require('./middleware/auth');
 
 // Routes
 const authRoutes = require('./routes/auth');
@@ -33,12 +34,21 @@ const server = http.createServer(app);
 // Without this, express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
 app.set('trust proxy', 1);
 
+const allowedOrigins = process.env.NODE_ENV === 'production'
+  ? (process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',').map(s => s.trim()).filter(Boolean) : [])
+  : ['http://localhost:5173', 'http://localhost:3000'];
+
+const corsOrigin = (origin, callback) => {
+  // Allow same-origin / server-to-server requests with no Origin header
+  if (!origin) return callback(null, true);
+  if (allowedOrigins.includes(origin)) return callback(null, true);
+  return callback(new Error('Not allowed by CORS'));
+};
+
 // ─── Socket.IO (real-time dashboard updates) ───────────────────────────────
 const io = new Server(server, {
   cors: {
-    origin: process.env.NODE_ENV === 'production'
-      ? process.env.FRONTEND_URL
-      : ['http://localhost:5173', 'http://localhost:3000'],
+    origin: corsOrigin,
     methods: ['GET', 'POST'],
     credentials: true,
   },
@@ -47,34 +57,65 @@ const io = new Server(server, {
 // Make io available globally for event emissions from services
 app.set('io', io);
 
+// Require valid Supabase JWT on every WebSocket connection
+io.use(authenticateSocket);
+
 io.on('connection', (socket) => {
-  logger.info(`Socket connected: ${socket.id}`);
+  logger.info(`Socket connected: ${socket.id} (business=${socket.user.business_id})`);
+  // Automatically join the authenticated user's own business room
+  socket.join(`business:${socket.user.business_id}`);
+
   socket.on('join:business', (businessId) => {
-    socket.join(`business:${businessId}`);
-    logger.info(`Socket ${socket.id} joined business:${businessId}`);
+    // Prevent cross-tenant room eavesdropping
+    if (businessId !== socket.user.business_id) {
+      logger.warn(`Socket ${socket.id} attempted unauthorized join to business:${businessId}`);
+      return;
+    }
+    socket.join(`business:${socket.user.business_id}`);
   });
+
   socket.on('disconnect', () => {
     logger.info(`Socket disconnected: ${socket.id}`);
   });
 });
 
+// ─── HTTPS Enforcement (Production) ─────────────────────────────────────────
+if (process.env.NODE_ENV === 'production') {
+  app.use((req, res, next) => {
+    if (req.path === '/health') return next();
+    if (req.headers['x-forwarded-proto'] === 'http') {
+      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+    }
+    next();
+  });
+}
+
 // ─── Security Middleware ────────────────────────────────────────────────────
+app.disable('x-powered-by');
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", 'data:', 'https:'],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+      imgSrc: ["'self'", 'data:', 'https://res.cloudinary.com'],
       connectSrc: ["'self'", 'wss:', 'ws:'],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
     },
   },
+  frameguard: { action: 'deny' },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  hsts: process.env.NODE_ENV === 'production'
+    ? { maxAge: 31536000, includeSubDomains: true, preload: true }
+    : false,
 }));
 
 app.use(cors({
-  origin: process.env.NODE_ENV === 'production'
-    ? process.env.FRONTEND_URL
-    : ['http://localhost:5173', 'http://localhost:3000'],
+  origin: corsOrigin,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-twilio-signature'],
@@ -91,13 +132,41 @@ const generalLimiter = rateLimit({
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: { error: 'Too many authentication attempts, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const smsLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { error: 'Too many SMS requests, please slow down.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { error: 'Too many upload requests, please slow down.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const reviewLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
   max: 20,
-  message: { error: 'Too many auth attempts, please slow down.' },
+  message: { error: 'Too many requests, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
 const webhookLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,
   max: 100, // Twilio can send many webhooks per minute
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
 // Apply general limiter to all routes EXCEPT webhooks (they have their own limiter)
@@ -109,7 +178,7 @@ app.use((req, res, next) => {
 // ─── Body Parsing ───────────────────────────────────────────────────────────
 // Raw body needed for Twilio signature validation
 app.use('/api/webhooks', (req, res, next) => {
-  express.raw({ type: 'application/x-www-form-urlencoded' })(req, res, () => {
+  express.raw({ type: 'application/x-www-form-urlencoded', limit: '256kb' })(req, res, () => {
     if (req.body) {
       req.rawBody = req.body;
       req.body = Object.fromEntries(new URLSearchParams(req.body.toString()));
@@ -118,8 +187,8 @@ app.use('/api/webhooks', (req, res, next) => {
   });
 });
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(compression());
 
 // ─── Logging ────────────────────────────────────────────────────────────────
@@ -135,7 +204,11 @@ app.get('/health', (req, res) => {
 });
 
 // ─── API Routes ─────────────────────────────────────────────────────────────
-app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/forgot-password', authLimiter);
+app.use('/api/auth/reset-password', authLimiter);
+app.use('/api/auth', authRoutes);
 app.use('/api/webhooks', webhookLimiter, webhookRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/calls', callRoutes);
@@ -143,9 +216,10 @@ app.use('/api/leads', leadRoutes);
 app.use('/api/calendar', calendarRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/business', businessRoutes);
-app.use('/api/reviews', reviewRoutes);
-app.use('/api/uploads', uploadRoutes);
-app.use('/api/sms',     smsRoutes);
+app.use('/api/reviews', reviewLimiter, reviewRoutes);
+app.use('/api/uploads', uploadLimiter, uploadRoutes);
+app.use('/api/sms/send', smsLimiter);
+app.use('/api/sms', smsRoutes);
 
 // ─── Serve React in production ───────────────────────────────────────────────
 if (process.env.NODE_ENV === 'production') {
@@ -157,10 +231,16 @@ if (process.env.NODE_ENV === 'production') {
 
 // ─── Global Error Handler ────────────────────────────────────────────────────
 app.use((err, req, res, next) => {
-  logger.error(`Unhandled error: ${err.message}`, { stack: err.stack, url: req.url });
+  if (err.name === 'MulterError') {
+    return res.status(400).json({ error: 'File upload error: ' + err.message });
+  }
+  if (err.message === 'Not allowed by CORS') {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+  logger.error(`Unhandled error: ${err.message}`, { stack: err.stack, path: req.path });
   const statusCode = err.statusCode || 500;
   res.status(statusCode).json({
-    error: process.env.NODE_ENV === 'production'
+    error: statusCode >= 500 || process.env.NODE_ENV === 'production'
       ? 'An unexpected error occurred.'
       : err.message,
   });
@@ -185,6 +265,8 @@ async function start() {
   }
 }
 
-start();
+if (require.main === module) {
+  start();
+}
 
-module.exports = { app, server, io };
+module.exports = { app, server, io, start };

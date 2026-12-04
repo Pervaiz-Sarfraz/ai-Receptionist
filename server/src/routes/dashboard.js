@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { getSupabase } = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const logger = require('../utils/logger');
 const { startOfDay, endOfDay, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subDays } = require('date-fns');
 
 router.use(authenticateToken);
@@ -67,7 +68,7 @@ router.get('/stats', async (req, res) => {
       callsChart: callsChartData,
     });
   } catch (err) {
-    console.error('Dashboard stats error:', err);
+    logger.error('Dashboard stats error:', err.message);
     res.status(500).json({ error: 'Failed to load dashboard stats' });
   }
 });

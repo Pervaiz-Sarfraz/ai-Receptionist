@@ -25,6 +25,7 @@ export default function Layout() {
   useEffect(() => {
     if (!business?.id) return
     const socket = connectSocket(business.id)
+    if (!socket) return
 
     socket.on('call:new', (data) => {
       toast(`📞 Incoming call from ${data.lead?.phone || 'Unknown'}`, {
