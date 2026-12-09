@@ -5,16 +5,16 @@ export default {
     extend: {
       colors: {
         brand: {
-          50:  '#eff6ff',
-          100: '#dbeafe',
-          500: '#3b82f6',
-          600: '#2563eb',
-          700: '#1d4ed8',
-          900: '#1e3a8a',
+          50:  '#eaf5f4',
+          100: '#cce6e3',
+          500: '#258b85',
+          600: '#19736e',
+          700: '#145e5b',
+          900: '#123f45',
         },
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
+        sans: ['IBM Plex Sans', 'system-ui', 'sans-serif'],
       },
     },
   },

@@ -1,168 +1,168 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect } from 'react'
-import { Phone, Users, CalendarDays, AlertCircle, TrendingUp, Clock, MessageSquare, Star } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Phone, Users, CalendarDays, AlertCircle, ArrowUpRight, RefreshCw } from 'lucide-react'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { format, parseISO } from 'date-fns'
 import api from '../lib/api'
 import { useAuthStore } from '../stores/authStore'
 
-function StatCard({ icon: Icon, label, value, sub, color = 'brand' }) {
-  const colors = {
-    brand: 'bg-brand-50 text-brand-600',
-    green: 'bg-emerald-50 text-emerald-600',
-    amber: 'bg-amber-50 text-amber-600',
-    red: 'bg-red-50 text-red-600',
-  }
+const metrics = [
+  { key: 'calls', label: 'Calls this month', sub: value => `${value || 0} today`, icon: Phone, color: 'teal', to: '/calls' },
+  { key: 'missed', label: 'Missed calls', sub: () => 'Last 30 days', icon: AlertCircle, color: 'coral', to: '/calls?missed=true' },
+  { key: 'bookings', label: 'Bookings', sub: value => `${value || 0} today`, icon: CalendarDays, color: 'blue', to: '/bookings' },
+  { key: 'leads', label: 'Customer leads', sub: value => `${value || 0} added today`, icon: Users, color: 'gold', to: '/leads' },
+]
+
+function MetricTile({ item, value, detail }) {
+  const Icon = item.icon
   return (
-    <div className="card flex items-start gap-4">
-      <div className={`p-3 rounded-xl ${colors[color]}`}>
-        <Icon size={22} />
+    <Link to={item.to} className={`metric-tile metric-${item.color}`}>
+      <div className="metric-topline">
+        <span className="metric-icon"><Icon size={18} strokeWidth={1.8} /></span>
+        <ArrowUpRight size={15} className="metric-link-icon" />
       </div>
-      <div>
-        <p className="text-2xl font-bold text-gray-900">{value ?? '—'}</p>
-        <p className="text-sm font-medium text-gray-600">{label}</p>
-        {sub && <p className="text-xs text-gray-400 mt-0.5">{sub}</p>}
-      </div>
-    </div>
+      <div className="metric-value">{value ?? '—'}</div>
+      <div className="metric-label">{item.label}</div>
+      <div className="metric-detail">{item.sub(detail)}</div>
+    </Link>
   )
 }
 
 function StatusBadge({ status }) {
   const map = {
-    confirmed: 'badge-green', pending: 'badge-yellow',
-    cancelled: 'badge-red', completed: 'badge-blue',
-    missed: 'badge-red', new: 'badge-blue',
+    confirmed: 'badge-green', pending: 'badge-yellow', cancelled: 'badge-red',
+    completed: 'badge-blue', missed: 'badge-red', new: 'badge-blue',
   }
-  return <span className={map[status] || 'badge-gray'}>{status}</span>
+  return <span className={map[status] || 'badge-gray'}>{String(status || 'unknown').replaceAll('_', ' ')}</span>
 }
 
 export default function DashboardPage() {
-  const { business } = useAuthStore()
-
-  const { data, isLoading, refetch } = useQuery({
+  const { business, user } = useAuthStore()
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api.get('/dashboard/stats').then(r => r.data),
     refetchInterval: 30000,
   })
 
+  const stats = data?.stats || {}
+  const recentCalls = data?.recentCalls || []
+  const upcomingBookings = data?.upcomingBookings || []
+  const callsChart = data?.callsChart || []
+  const firstName = user?.name?.trim().split(/\s+/)[0] || 'there'
+
   if (isLoading) {
     return (
-      <div className="p-8">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-gray-200 rounded-lg w-48" />
-          <div className="grid grid-cols-4 gap-4">
-            {[...Array(4)].map((_, i) => <div key={i} className="h-24 bg-gray-200 rounded-2xl" />)}
-          </div>
+      <div className="page-wrap">
+        <div className="animate-pulse space-y-5">
+          <div className="h-10 w-64 rounded-xl bg-gray-200" />
+          <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">{[...Array(4)].map((_, i) => <div key={i} className="h-40 rounded-2xl bg-gray-200" />)}</div>
+          <div className="h-72 rounded-2xl bg-gray-200" />
         </div>
       </div>
     )
   }
 
-  const { stats = {}, recentCalls = [], upcomingBookings = [], callsChart = [] } = data || {}
-
   return (
-    <div className="p-8 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-8">
+    <div className="page-wrap">
+      <div className="page-heading">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
-          <p className="text-gray-500 text-sm mt-0.5">{business?.name} — Live Overview</p>
+          <h1>Good day, {firstName}</h1>
+          <p>{business?.name || 'Your business'} · Here’s what needs your attention.</p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-full">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-          AI Receptionist Active
-        </div>
+        <button className="btn-secondary flex items-center gap-2" onClick={() => refetch()} disabled={isFetching}>
+          <RefreshCw size={15} className={isFetching ? 'animate-spin' : ''} />
+          {isFetching ? 'Updating' : 'Refresh'}
+        </button>
       </div>
 
-      {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <StatCard icon={Phone} label="Calls This Month" value={stats.calls?.total} sub={`${stats.calls?.today} today`} color="brand" />
-        <StatCard icon={AlertCircle} label="Missed Calls" value={stats.calls?.missed} sub="Auto text-back sent" color="red" />
-        <StatCard icon={CalendarDays} label="Bookings" value={stats.bookings?.total} sub={`${stats.bookings?.today} today, ${stats.bookings?.pending} pending`} color="green" />
-        <StatCard icon={Users} label="Total Leads" value={stats.leads?.total} sub={`${stats.leads?.newToday} new today`} color="amber" />
-      </div>
+      <section className="metric-grid" aria-label="Business overview">
+        {metrics.map(item => {
+          const value = item.key === 'calls' ? stats.calls?.total
+            : item.key === 'missed' ? stats.calls?.missed
+              : item.key === 'bookings' ? stats.bookings?.total : stats.leads?.total
+          const detail = item.key === 'calls' ? stats.calls?.today
+            : item.key === 'bookings' ? stats.bookings?.today : stats.leads?.newToday
+          return <MetricTile key={item.key} item={item} value={value} detail={detail} />
+        })}
+      </section>
 
-      {/* Chart + Upcoming */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        {/* Calls chart */}
-        <div className="card lg:col-span-2">
-          <h2 className="font-semibold text-gray-900 mb-4">Call Volume (Last 30 Days)</h2>
-          <ResponsiveContainer width="100%" height={200}>
-            <AreaChart data={callsChart}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={d => format(parseISO(d), 'MMM d')} />
-              <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-              <Tooltip labelFormatter={d => format(parseISO(d), 'MMM d, yyyy')} />
-              <Area type="monotone" dataKey="count" stroke="#2563eb" fill="#dbeafe" strokeWidth={2} name="Calls" />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Upcoming bookings */}
-        <div className="card">
-          <h2 className="font-semibold text-gray-900 mb-4">Upcoming Bookings</h2>
-          <div className="space-y-3">
-            {upcomingBookings.length === 0 && (
-              <p className="text-sm text-gray-400 text-center py-4">No upcoming bookings</p>
-            )}
-            {upcomingBookings.map(b => (
-              <div key={b.id} className="flex items-start gap-3 p-3 rounded-xl bg-gray-50">
-                <div className={`w-2 h-2 mt-1.5 rounded-full flex-shrink-0 ${
-                  b.urgency === 'emergency' ? 'bg-red-500' :
-                  b.urgency === 'urgent' ? 'bg-amber-500' : 'bg-emerald-500'
-                }`} />
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-gray-900 truncate">{b.leads?.name || b.leads?.phone}</p>
-                  <p className="text-xs text-gray-500">{b.service_type}</p>
-                  <p className="text-xs text-gray-400 flex items-center gap-1 mt-0.5">
-                    <Clock size={10} />
-                    {format(new Date(b.scheduled_at), 'EEE MMM d, h:mm a')}
-                  </p>
-                </div>
-              </div>
-            ))}
+      <section className="dashboard-grid">
+        <div className="card chart-panel">
+          <div className="panel-heading">
+            <div>
+              <h2 className="section-title">Call activity</h2>
+              <p className="panel-subtitle">Inbound calls over the last 30 days</p>
+            </div>
+            <Link to="/calls" className="text-link">Call history <ArrowUpRight size={14} /></Link>
           </div>
+          {callsChart.length ? (
+            <ResponsiveContainer width="100%" height={248}>
+              <AreaChart data={callsChart} margin={{ top: 10, right: 8, left: -20, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="callFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#258b85" stopOpacity={0.22} />
+                    <stop offset="100%" stopColor="#258b85" stopOpacity={0.01} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid vertical={false} stroke="#e8eeee" />
+                <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#87979b' }} tickLine={false} axisLine={false} tickFormatter={d => format(parseISO(d), 'MMM d')} />
+                <YAxis tick={{ fontSize: 11, fill: '#87979b' }} tickLine={false} axisLine={false} allowDecimals={false} />
+                <Tooltip labelFormatter={d => format(parseISO(d), 'MMM d, yyyy')} contentStyle={{ border: '1px solid #dfe8e9', borderRadius: 12, boxShadow: '0 8px 24px rgba(24,49,58,.1)' }} />
+                <Area type="monotone" dataKey="count" stroke="#19736e" fill="url(#callFill)" strokeWidth={2.5} activeDot={{ r: 4, fill: '#19736e' }} name="Calls" />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : <div className="chart-empty"><Phone size={24} /><span>Call activity will appear here.</span></div>}
         </div>
-      </div>
 
-      {/* Recent calls */}
-      <div className="card">
-        <h2 className="font-semibold text-gray-900 mb-4">Recent Calls</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-gray-400 text-xs uppercase tracking-wider border-b border-gray-100">
-                <th className="pb-3 pr-4 font-medium">Caller</th>
-                <th className="pb-3 pr-4 font-medium">Status</th>
-                <th className="pb-3 pr-4 font-medium">Duration</th>
-                <th className="pb-3 font-medium">Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
+        <div className="card agenda-panel">
+          <div className="panel-heading">
+            <div>
+              <h2 className="section-title">Coming up</h2>
+              <p className="panel-subtitle">Confirmed and pending visits</p>
+            </div>
+            <Link to="/bookings" className="icon-button" aria-label="View all bookings"><ArrowUpRight size={17} /></Link>
+          </div>
+          {upcomingBookings.length ? (
+            <div className="agenda-list">
+              {upcomingBookings.slice(0, 6).map(booking => (
+                <Link to="/bookings" className="agenda-item" key={booking.id}>
+                  <span className={`agenda-marker urgency-${booking.urgency || 'normal'}`} />
+                  <span className="agenda-time">{format(new Date(booking.scheduled_at), 'MMM d')}<strong>{format(new Date(booking.scheduled_at), 'h:mm a')}</strong></span>
+                  <span className="agenda-copy"><strong>{booking.leads?.name || booking.leads?.phone || 'Customer'}</strong><small>{booking.service_type || 'Service visit'}</small></span>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <div className="agenda-empty"><CalendarDays size={24} /><p>No upcoming visits</p><Link to="/bookings">Create a booking</Link></div>
+          )}
+        </div>
+      </section>
+
+      <section className="card recent-panel">
+        <div className="panel-heading">
+          <div>
+            <h2 className="section-title">Recent calls</h2>
+            <p className="panel-subtitle">The latest customer conversations</p>
+          </div>
+          <Link to="/calls" className="text-link">All calls <ArrowUpRight size={14} /></Link>
+        </div>
+        <div className="table-wrap recent-table-wrap">
+          <table className="data-table">
+            <thead><tr><th>Caller</th><th>Outcome</th><th>Duration</th><th>Received</th></tr></thead>
+            <tbody>
               {recentCalls.map(call => (
-                <tr key={call.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="py-3 pr-4 font-medium text-gray-900">
-                    {call.leads?.name || call.from_number}
-                    {call.missed && <span className="ml-2 badge-red text-xs">Missed</span>}
-                  </td>
-                  <td className="py-3 pr-4">
-                    <StatusBadge status={call.missed ? 'missed' : call.status} />
-                  </td>
-                  <td className="py-3 pr-4 text-gray-500">
-                    {call.duration ? `${Math.floor(call.duration / 60)}m ${call.duration % 60}s` : '—'}
-                  </td>
-                  <td className="py-3 text-gray-400 text-xs">
-                    {format(new Date(call.created_at), 'MMM d, h:mm a')}
-                  </td>
+                <tr key={call.id}>
+                  <td><div className="caller-cell"><span className={`caller-icon ${call.missed ? 'caller-missed' : ''}`}><Phone size={14} /></span><span><strong>{call.leads?.name || call.from_number || 'Unknown caller'}</strong><small>{call.from_number}</small></span></div></td>
+                  <td><StatusBadge status={call.missed ? 'missed' : call.status} />{call.missed && call.textback_sent && <span className="text-xs text-gray-400 ml-2">Text-back sent</span>}</td>
+                  <td>{call.duration ? `${Math.floor(call.duration / 60)}m ${call.duration % 60}s` : '—'}</td>
+                  <td>{format(new Date(call.created_at), 'MMM d, h:mm a')}</td>
                 </tr>
               ))}
-              {recentCalls.length === 0 && (
-                <tr><td colSpan={4} className="py-8 text-center text-gray-400">No calls yet</td></tr>
-              )}
+              {!recentCalls.length && <tr><td colSpan={4} className="table-empty">No calls yet. New calls will show up here.</td></tr>}
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
     </div>
   )
 }

@@ -12,7 +12,7 @@ export const useAuthStore = create(
 
       logout: () => {
         set({ token: null, user: null, business: null })
-        window.location.href = '/login'
+        window.location.href = '/'
       },
 
       updateBusiness: (business) => set({ business }),

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
+import { getPostAuthPath } from '../lib/authRedirect'
 import api from '../lib/api'
 import toast from 'react-hot-toast'
 import { Zap, Eye, EyeOff, Loader2 } from 'lucide-react'
@@ -11,6 +12,8 @@ export default function LoginPage() {
   const [showPass, setShowPass] = useState(false)
   const { setAuth, token } = useAuthStore()
   const navigate = useNavigate()
+  const location = useLocation()
+  const postAuthPath = getPostAuthPath(location)
 
   // If already logged in, redirect immediately without page reload
   useEffect(() => {
@@ -18,8 +21,8 @@ export default function LoginPage() {
       navigate(`/reset-password${window.location.hash}`, { replace: true })
       return
     }
-    if (token) navigate('/dashboard', { replace: true })
-  }, [token, navigate])
+    if (token) navigate(postAuthPath, { replace: true })
+  }, [token, navigate, postAuthPath])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -36,7 +39,7 @@ export default function LoginPage() {
       toast.success(`Welcome back, ${data.user.name}! 🎉`, { id: toastId, duration: 4000 })
 
       // Use navigate (SPA routing) — no page reload
-      navigate('/dashboard', { replace: true })
+      navigate(postAuthPath, { replace: true })
     } catch (err) {
       const status = err.response?.status
       const message = err.response?.data?.error
@@ -63,7 +66,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-brand-900 via-brand-700 to-brand-500 flex items-center justify-center p-4">
+    <div className="auth-shell">
       <div className="w-full max-w-md">
         {/* Header */}
         <div className="text-center mb-8">
@@ -75,7 +78,7 @@ export default function LoginPage() {
         </div>
 
         {/* Form */}
-        <div className="bg-white rounded-2xl shadow-2xl p-8">
+        <div className="auth-card">
           <h2 className="text-xl font-semibold text-gray-900 mb-6">Sign in to your dashboard</h2>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
@@ -117,7 +120,7 @@ export default function LoginPage() {
             </button>
           </form>
           <p className="text-center text-sm text-gray-500 mt-4">
-            No account? <Link to="/register" className="text-brand-600 font-medium hover:underline">Create one free</Link>
+            No account? <Link to="/register" state={location.state} className="text-brand-600 font-medium hover:underline">Create one free</Link>
           </p>
         </div>
       </div>

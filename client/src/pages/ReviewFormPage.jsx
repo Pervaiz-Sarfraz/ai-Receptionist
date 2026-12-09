@@ -81,7 +81,7 @@ export default function ReviewFormPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-brand-50 to-white flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl shadow-xl p-8 max-w-md w-full">
+      <div className="auth-card review-card max-w-md w-full">
         <div className="text-center mb-6">
           <div className="text-4xl mb-3">⭐</div>
           <h1 className="text-2xl font-bold text-gray-900">{data.businessName}</h1>

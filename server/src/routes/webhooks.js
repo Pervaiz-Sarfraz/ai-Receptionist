@@ -1,11 +1,22 @@
 const express = require('express');
 const router = express.Router();
 const { getSupabase } = require('../db');
-const { requireTwilioSignature, sendSMS, generateCallTwiML, generateGatherTwiML, generateHangupTwiML } = require('../services/twilio');
+const { requireTwilioSignature, sendSMS, generateCallTwiML, generateGatherTwiML, generateHangupTwiML, gatherSpeechHints } = require('../services/twilio');
 const { processMessage, extractJobData, summarizeCall, generateMissedCallText, generateConfirmationSMS } = require('../services/ai');
 const { checkAvailability, createCalendarEvent } = require('../services/calendar');
 const { scheduleFollowups } = require('../services/scheduler');
 const logger = require('../utils/logger');
+const { fromZonedTime, toZonedTime } = require('date-fns-tz');
+
+// Log every incoming webhook hit before signature validation for visibility
+router.use((req, res, next) => {
+  const sid = req.body?.CallSid || req.body?.MessageSid || 'n/a';
+  const from = req.body?.From || 'n/a';
+  const to = req.body?.To || 'n/a';
+  const hasSig = Boolean(req.headers['x-twilio-signature']);
+  logger.info(`[Webhook] ${req.method} ${req.originalUrl} sid=${sid} from=${from} to=${to} sig=${hasSig}`);
+  next();
+});
 
 // Verify Twilio cryptographic signature on all webhook endpoints
 router.use(requireTwilioSignature);
@@ -105,6 +116,171 @@ async function getOrCreateConversation(businessId, leadId, channel = 'sms') {
   return convo;
 }
 
+function conversationTranscript(messages = []) {
+  return messages.map((message) => {
+    const speaker = message.role === 'user' ? 'Caller'
+      : message.role === 'assistant' ? 'AI'
+        : 'Call';
+    return `${speaker}: ${message.content}`;
+  }).join('\n');
+}
+
+function parseClockTime(value) {
+  const match = String(value || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = Number(match[2] || 0);
+  const meridiem = match[3]?.toLowerCase();
+  if (minute > 59 || hour > (meridiem ? 12 : 23) || hour < 0 || (meridiem && hour < 1)) return null;
+  if (meridiem === 'pm' && hour !== 12) hour += 12;
+  if (meridiem === 'am' && hour === 12) hour = 0;
+  return { hour, minute };
+}
+
+function nextBusinessOpening(business, now = new Date()) {
+  const timezone = business.timezone || 'America/New_York';
+  const opening = parseClockTime(business.hours_start || '8:00 AM') || { hour: 8, minute: 0 };
+  const configuredDays = (business.business_days || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
+    .map(day => String(day).slice(0, 3).toLowerCase());
+  const localNow = toZonedTime(now, timezone);
+
+  for (let offset = 0; offset < 14; offset += 1) {
+    const localCandidate = new Date(localNow);
+    localCandidate.setDate(localCandidate.getDate() + offset);
+    localCandidate.setHours(opening.hour, opening.minute, 0, 0);
+    const weekday = localCandidate.toLocaleDateString('en-US', { weekday: 'short' }).toLowerCase();
+    if (!configuredDays.includes(weekday)) continue;
+    const candidate = fromZonedTime(localCandidate, timezone);
+    if (candidate > now) return candidate;
+  }
+
+  return new Date(now.getTime() + 60 * 60 * 1000);
+}
+
+function requestedAppointmentTime(jobData, business, now = new Date()) {
+  const timezone = business.timezone || 'America/New_York';
+  const dateMatch = String(jobData.preferred_date || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  const clock = parseClockTime(jobData.preferred_time);
+  if (dateMatch) {
+    const opening = parseClockTime(business.hours_start || '8:00 AM') || { hour: 8, minute: 0 };
+    const localDate = new Date(`${dateMatch[1]}T00:00:00`);
+    localDate.setHours(clock?.hour ?? opening.hour, clock?.minute ?? opening.minute, 0, 0);
+    const requested = fromZonedTime(localDate, timezone);
+    if (requested > now) return requested;
+  }
+  return nextBusinessOpening(business, now);
+}
+
+function hasServiceRequestDetails(jobData) {
+  return Boolean(
+    jobData.customer_phone &&
+    jobData.customer_address &&
+    jobData.service_type &&
+    jobData.description
+  );
+}
+
+function askedForCallerPhone(message = '') {
+  const text = String(message).toLowerCase();
+  return /\bwhat(?:'s| is)\s+(?:my|the)\s+(?:current\s+)?(?:phone\s+)?number\b/.test(text) ||
+    /\b(?:tell me|read back|can you tell me|do you know)\b.{0,50}\b(?:phone number|caller id|number.{0,25}(?:calling from|called from|for this call))\b/.test(text) ||
+    /\bwhat\b.{0,40}\b(?:phone number|caller id|number.{0,25}(?:calling from|called from))\b/.test(text);
+}
+
+async function ensureCallServiceRequest({ call, business, lead, jobData, supabase, app }) {
+  if (!call?.id || !hasServiceRequestDetails(jobData)) return { booking: null, created: false };
+
+  const { data: existing } = await supabase
+    .from('bookings')
+    .select('*')
+    .eq('call_id', call.id)
+    .maybeSingle();
+  if (existing) {
+    if (existing.status !== 'pending') return { booking: existing, created: false };
+    const emergency = jobData.urgency === 'emergency';
+    const hasRequestedSlot = Boolean(jobData.preferred_date || jobData.preferred_time);
+    const updates = {
+      service_type: jobData.service_type,
+      description: jobData.description,
+      address: jobData.customer_address,
+      urgency: emergency ? 'emergency' : (jobData.urgency || existing.urgency || 'normal'),
+      notes: emergency
+        ? 'Emergency request. Contact the customer and dispatch a technician as soon as possible.'
+        : hasRequestedSlot
+          ? 'Pending customer confirmation. The requested time has not been confirmed by the team.'
+          : 'Pending scheduling. The caller did not provide a preferred appointment time; contact them to confirm one.',
+      updated_at: new Date().toISOString(),
+    };
+    if (emergency) updates.scheduled_at = new Date().toISOString();
+    else if (hasRequestedSlot) updates.scheduled_at = requestedAppointmentTime(jobData, business).toISOString();
+
+    const { data: updatedBooking, error } = await supabase
+      .from('bookings')
+      .update(updates)
+      .eq('id', existing.id)
+      .select()
+      .single();
+    if (!error && updatedBooking) {
+      if (lead?.id) {
+        await supabase.from('leads').update({
+          ...(jobData.customer_name ? { name: jobData.customer_name } : {}),
+          address: jobData.customer_address,
+          status: 'booked',
+          updated_at: new Date().toISOString(),
+        }).eq('id', lead.id);
+      }
+      const io = app?.get('io');
+      if (io) io.to(`business:${business.id}`).emit('booking:updated', { booking: updatedBooking, lead });
+      return { booking: updatedBooking, created: false };
+    }
+    return { booking: existing, created: false };
+  }
+
+  try {
+    const emergency = jobData.urgency === 'emergency';
+    const now = new Date();
+    const scheduledAt = emergency ? now : requestedAppointmentTime(jobData, business, now);
+    const hasRequestedSlot = Boolean(jobData.preferred_date || jobData.preferred_time);
+    const notes = emergency
+      ? 'Emergency request. Contact the customer and dispatch a technician as soon as possible.'
+      : hasRequestedSlot
+        ? 'Pending customer confirmation. The requested time has not been confirmed by the team.'
+        : 'Pending scheduling. The caller did not provide a preferred appointment time; contact them to confirm one.';
+
+    const { data: booking, error } = await supabase.from('bookings').insert({
+      business_id: business.id,
+      lead_id: lead?.id || call.lead_id,
+      call_id: call.id,
+      service_type: jobData.service_type,
+      description: jobData.description,
+      address: jobData.customer_address,
+      scheduled_at: scheduledAt.toISOString(),
+      duration_min: 60,
+      status: 'pending',
+      urgency: emergency ? 'emergency' : (jobData.urgency || 'normal'),
+      notes,
+    }).select().single();
+    if (error) throw error;
+
+    if (lead?.id) {
+      await supabase.from('leads').update({
+        ...(jobData.customer_name ? { name: jobData.customer_name } : {}),
+        address: jobData.customer_address,
+        status: 'booked',
+        updated_at: now.toISOString(),
+      }).eq('id', lead.id);
+    }
+
+    const io = app?.get('io');
+    if (io) io.to(`business:${business.id}`).emit('booking:new', { booking, lead });
+    logger.info(`Created pending call request ${booking.id} for call ${call.call_sid}`);
+    return { booking, created: true };
+  } catch (err) {
+    logger.error('Failed to create pending call request:', err.message);
+    return { booking: null, created: false };
+  }
+}
+
 // ─── Emit real-time update ───────────────────────────────────────────────────
 function emitUpdate(app, businessId, event, data) {
   const io = app.get('io');
@@ -165,9 +341,15 @@ router.post('/voice/inbound', async (req, res) => {
     emitUpdate(req.app, business.id, 'call:new', { call, lead });
 
     // Create a conversation for this call (skip if one already exists for this call)
+    const greeting = business.greeting || `Thank you for calling ${business.name}! How can I help you today?`;
+    const greetingMessage = {
+      role: 'assistant',
+      content: greeting,
+      timestamp: new Date().toISOString(),
+    };
     const { data: existingConvo } = await supabase
       .from('conversations')
-      .select('id')
+      .select('id, messages')
       .eq('call_id', call.id)
       .maybeSingle();
 
@@ -177,15 +359,24 @@ router.post('/voice/inbound', async (req, res) => {
         lead_id: lead.id,
         call_id: call.id,
         channel: 'call',
-        messages: [],
-        state: { callSid: CallSid },
+        messages: [greetingMessage],
+        state: { callSid: CallSid, customer_phone: customerPhone },
       });
       if (convoErr) throw new Error(`Conversation create failed: ${convoErr.message}`);
+    } else if (!(existingConvo.messages || []).length) {
+      await supabase.from('conversations').update({
+        messages: [greetingMessage],
+        state: { callSid: CallSid, customer_phone: customerPhone },
+      }).eq('id', existingConvo.id);
     }
 
-    const greeting = business.greeting || `Thank you for calling ${business.name}! How can I help you today?`;
     logger.info(`Voice inbound OK business=${business.name} from=${customerPhone} callSid=${CallSid}`);
-    res.send(generateCallTwiML({ action: 'greet', businessName: business.name, greeting }));
+    res.send(generateCallTwiML({
+      action: 'greet',
+      businessName: business.name,
+      greeting,
+      speechHints: gatherSpeechHints(business.service_types),
+    }));
   } catch (err) {
     logger.error(`Voice inbound error: ${err.message}`, { stack: err.stack });
     res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>We're experiencing technical difficulties. Please call back shortly.</Say><Hangup/></Response>`);
@@ -209,7 +400,7 @@ router.post('/voice/gather', async (req, res) => {
     // Find the conversation for this call
     const { data: call } = await supabase
       .from('calls')
-      .select('*, conversations(*)')
+      .select('*, conversations(*), leads(*)')
       .eq('call_sid', CallSid)
       .single();
 
@@ -223,54 +414,94 @@ router.post('/voice/gather', async (req, res) => {
       return res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>Thank you for calling. Goodbye.</Say><Hangup/></Response>`);
     }
 
-    const userMessage = SpeechResult || "(no speech detected)";
+    const callerPhone = call?.from_number || (isOutboundTest ? To : From);
+    const speech = String(SpeechResult || '').trim();
+    const timestamp = new Date().toISOString();
+    const messages = [...(conversation.messages || [])];
 
-    // Add user message to conversation
-    const updatedMessages = [
-      ...(conversation.messages || []),
-      { role: 'user', content: userMessage, timestamp: new Date().toISOString() },
-    ];
+    if (!speech) {
+      const diagnostic = {
+        role: 'system',
+        event: 'no_speech',
+        content: 'Twilio did not return recognized speech for this listening turn.',
+        timestamp,
+      };
+      const retryReply = "Sorry, I didn't catch that. Please say that once more.";
+      messages.push(diagnostic, { role: 'assistant', content: retryReply, timestamp: new Date().toISOString() });
+      await supabase.from('conversations').update({ messages, updated_at: new Date().toISOString() }).eq('id', conversation.id);
+      await supabase.from('calls').update({ transcript: conversationTranscript(messages) }).eq('id', call.id);
+      res.send(generateGatherTwiML({ message: retryReply, speechHints: gatherSpeechHints(business.service_types) }));
+      return;
+    }
 
-    // Get AI response
-    const aiReply = await processMessage({
+    logger.info(`[Voice Gather] callSid=${CallSid} recognized ${speech.length} characters`);
+    messages.push({ role: 'user', content: speech, timestamp });
+
+    // Generate the next short spoken turn and extract job details in parallel.
+    const [draftReply, extracted] = await Promise.all([
+      processMessage({
+        business,
+        conversation: { ...conversation, messages, callerPhone },
+        userMessage: speech,
+        channel: 'call',
+      }),
+      extractJobData(messages, { callerPhone, timeZone: business.timezone || 'America/New_York' }),
+    ]);
+
+    const jobData = { ...(conversation.state || {}) };
+    for (const [key, value] of Object.entries(extracted || {})) {
+      if (value !== null && value !== undefined && value !== '') jobData[key] = value;
+    }
+    jobData.customer_phone = jobData.customer_phone || callerPhone;
+
+    const request = await ensureCallServiceRequest({
+      call,
       business,
-      conversation: { ...conversation, messages: updatedMessages },
-      userMessage,
-      channel: 'call',
+      lead: call.leads,
+      jobData,
+      supabase,
+      app: req.app,
     });
 
-    // Add AI response
-    updatedMessages.push({ role: 'assistant', content: aiReply, timestamp: new Date().toISOString() });
-
-    // Check if booking should be wrapped up (simple heuristic: 6+ exchanges)
-    const isWrapping = updatedMessages.length >= 12;
-
-    // Save updated conversation
-    await supabase
-      .from('conversations')
-      .update({ messages: updatedMessages })
-      .eq('id', conversation.id);
-
-    if (isWrapping) {
-      // Try to extract and save job data
-      const jobData = await extractJobData(updatedMessages);
-      if (jobData) {
-        await supabase
-          .from('conversations')
-          .update({ state: jobData, status: 'completed' })
-          .eq('id', conversation.id);
-      }
-
-      res.send(generateHangupTwiML({
-        message: aiReply + ' We will send you a confirmation SMS shortly. Thank you and have a great day!',
-      }));
-    } else {
-      res.send(generateGatherTwiML({ message: aiReply }));
+    let aiReply = draftReply;
+    if (request.created) {
+      jobData.request_created = true;
+      jobData.booking_id = request.booking.id;
+      aiReply = jobData.urgency === 'emergency'
+        ? `I've saved your emergency ${jobData.service_type} request for ${jobData.customer_address}. A dispatcher will call you at ${jobData.customer_phone} as soon as possible. Is there anything else I should add?`
+        : `I've saved your ${jobData.service_type} service request for ${jobData.customer_address}. What day and time would work best? The team will call you at ${jobData.customer_phone} to confirm it.`;
+    } else if (request.booking) {
+      jobData.request_created = true;
+      jobData.booking_id = request.booking.id;
     }
+
+    if (askedForCallerPhone(speech)) {
+      aiReply = callerPhone
+        ? `The caller ID for this call is ${callerPhone}. Should I use that as your callback number?`
+        : 'I cannot see a caller ID for this call. What callback number should I use?';
+    }
+
+    messages.push({ role: 'assistant', content: aiReply, timestamp: new Date().toISOString() });
+    const transcript = conversationTranscript(messages);
+
+    await supabase.from('conversations').update({
+      messages,
+      state: jobData,
+      updated_at: new Date().toISOString(),
+    }).eq('id', conversation.id);
+    await supabase.from('calls').update({ transcript, ai_data: jobData }).eq('id', call.id);
+
+    res.send(generateGatherTwiML({
+      message: aiReply,
+      speechHints: gatherSpeechHints(business.service_types),
+      phoneNumber: callerPhone,
+    }));
 
   } catch (err) {
     logger.error(`Voice gather error: ${err.message}`, { stack: err.stack });
-    res.send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>I'm having trouble right now. Someone will call you back shortly. Goodbye.</Say><Hangup/></Response>`);
+    res.send(generateGatherTwiML({
+      message: "I'm sorry, I had a brief technical issue. Please repeat your last answer and I'll keep helping.",
+    }));
   }
 });
 
@@ -281,23 +512,67 @@ router.post('/voice/status', async (req, res) => {
   res.sendStatus(204);
   try {
     const { CallSid, CallStatus, CallDuration, To, From } = req.body;
+    logger.info(`[Voice Status] callSid=${CallSid} status=${CallStatus} duration=${CallDuration || 0}s`);
     const supabase = getSupabase();
 
     const { data: call } = await supabase
       .from('calls')
-      .select('*, businesses(*), leads(*)')
+      .select('*, businesses(*), leads(*), conversations(*)')
       .eq('call_sid', CallSid)
       .single();
 
     if (!call) return;
 
+    const terminal = ['completed', 'no-answer', 'busy', 'failed', 'canceled'].includes(CallStatus);
     const missed = ['no-answer', 'busy', 'failed', 'canceled'].includes(CallStatus);
+    const conversation = call.conversations?.[0];
+    let jobData = conversation?.state || call.ai_data || {};
+    let transcript = conversationTranscript(conversation?.messages || []);
+
+    if (terminal && conversation && call.businesses) {
+      // Re-extract once when the call ends so a slow or interrupted gather turn
+      // cannot leave complete details stranded only in the saved transcript.
+      if (!hasServiceRequestDetails(jobData) && (conversation.messages || []).some(message => message.role === 'user')) {
+        const extracted = await extractJobData(conversation.messages, {
+          callerPhone: call.from_number,
+          timeZone: call.businesses.timezone || 'America/New_York',
+        });
+        for (const [key, value] of Object.entries(extracted || {})) {
+          if (value !== null && value !== undefined && value !== '') jobData[key] = value;
+        }
+        jobData.customer_phone = jobData.customer_phone || call.from_number;
+      }
+
+      const request = await ensureCallServiceRequest({
+        call,
+        business: call.businesses,
+        lead: call.leads,
+        jobData,
+        supabase,
+        app: req.app,
+      });
+      if (request.booking) {
+        jobData = {
+          ...jobData,
+          request_created: true,
+          booking_id: request.booking.id,
+        };
+      }
+
+      await supabase.from('conversations').update({
+        state: jobData,
+        status: CallStatus === 'completed' ? 'completed' : 'abandoned',
+        updated_at: new Date().toISOString(),
+      }).eq('id', conversation.id);
+    }
 
     await supabase.from('calls').update({
       status: CallStatus,
-      duration: parseInt(CallDuration) || 0,
+      ...(terminal ? { duration: parseInt(CallDuration, 10) || 0 } : {}),
       missed,
-      ended_at: new Date().toISOString(),
+      ...(terminal ? { ended_at: new Date().toISOString() } : {}),
+      ...(transcript ? { transcript } : {}),
+      ...(Object.keys(jobData).length ? { ai_data: jobData } : {}),
     }).eq('call_sid', CallSid);
 
     const business = call.businesses;

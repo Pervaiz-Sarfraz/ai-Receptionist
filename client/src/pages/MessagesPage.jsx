@@ -54,8 +54,8 @@ export default function MessagesPage() {
   const thread = threadData?.messages || []
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      <div className="mb-6">
+    <div className="page-wrap">
+      <div className="page-heading">
         <h1 className="text-2xl font-bold text-gray-900">Messages</h1>
         <p className="text-sm text-gray-400 mt-0.5">SMS activity — inbound and outbound</p>
       </div>

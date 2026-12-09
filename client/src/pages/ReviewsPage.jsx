@@ -23,8 +23,8 @@ export default function ReviewsPage() {
   const avg = reviews.length ? (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1) : null
 
   return (
-    <div className="p-8 max-w-4xl mx-auto">
-      <div className="flex items-start justify-between mb-6">
+    <div className="page-wrap page-narrow">
+      <div className="page-heading">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Reviews</h1>
           <p className="text-sm text-gray-400 mt-0.5">{reviews.length} reviews collected</p>

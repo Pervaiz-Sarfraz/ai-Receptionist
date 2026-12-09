@@ -69,8 +69,8 @@ export default function SettingsPage() {
   }))
 
   return (
-    <div className="p-8 max-w-3xl mx-auto">
-      <div className="mb-8">
+    <div className="page-wrap page-narrow settings-wrap">
+      <div className="page-heading">
         <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
         <p className="text-sm text-gray-400 mt-0.5">Configure your AI receptionist</p>
       </div>

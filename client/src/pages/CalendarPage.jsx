@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, isSameMonth, isToday, addMonths, subMonths } from 'date-fns'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import api from '../lib/api'
 
 const URGENCY_COLOR = { emergency: '#ef4444', urgent: '#f59e0b', normal: '#10b981', scheduled: '#6366f1' }
@@ -23,17 +24,24 @@ export default function CalendarPage() {
   const getEventsForDay = (day) => events.filter(e => isSameDay(new Date(e.start), day))
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">Calendar</h1>
-        <div className="flex items-center gap-3">
-          <button onClick={() => setCurrent(d => subMonths(d, 1))} className="btn-secondary p-2"><ChevronLeft size={16} /></button>
-          <h2 className="text-lg font-semibold text-gray-700 w-36 text-center">{format(current, 'MMMM yyyy')}</h2>
-          <button onClick={() => setCurrent(d => addMonths(d, 1))} className="btn-secondary p-2"><ChevronRight size={16} /></button>
+    <div className="page-wrap">
+      <div className="page-heading">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Calendar</h1>
+          <p>Bookings and connected calendar events in one view.</p>
+        </div>
+        <div className="calendar-heading-actions">
+          <Link to="/bookings?create=1" className="btn-primary flex items-center gap-2"><CalendarDays size={16} /> New booking</Link>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setCurrent(d => subMonths(d, 1))} className="icon-button" aria-label="Previous month"><ChevronLeft size={17} /></button>
+            <h2 className="calendar-month-title">{format(current, 'MMMM yyyy')}</h2>
+            <button onClick={() => setCurrent(d => addMonths(d, 1))} className="icon-button" aria-label="Next month"><ChevronRight size={17} /></button>
+          </div>
         </div>
       </div>
 
-      <div className="card p-0 overflow-hidden">
+      <div className="calendar-scroll">
+      <div className="card calendar-board p-0 overflow-hidden">
         {/* Day headers */}
         <div className="grid grid-cols-7 bg-gray-50 border-b border-gray-100">
           {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => (
@@ -75,6 +83,7 @@ export default function CalendarPage() {
             )
           })}
         </div>
+      </div>
       </div>
 
       {/* Legend */}

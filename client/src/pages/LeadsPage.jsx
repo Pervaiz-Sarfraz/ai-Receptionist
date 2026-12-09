@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Users, Search, Plus, Phone, Mail, MapPin, Tag } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Users, Search, Plus, Phone, Mail, MapPin, X, UserRoundPlus } from 'lucide-react'
 import { format } from 'date-fns'
 import api from '../lib/api'
 import toast from 'react-hot-toast'
@@ -10,11 +10,14 @@ const STATUS_BADGE = {
   new: 'badge-blue', qualified: 'badge-purple', booked: 'badge-green',
   completed: 'badge-gray', lost: 'badge-red', unresponsive: 'badge-yellow',
 }
+const EMPTY_LEAD = { name: '', phone: '', email: '', address: '' }
 
 export default function LeadsPage() {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
+  const [showCreate, setShowCreate] = useState(false)
+  const [newLead, setNewLead] = useState(EMPTY_LEAD)
   const qc = useQueryClient()
 
   const { data, isLoading } = useQuery({
@@ -25,77 +28,69 @@ export default function LeadsPage() {
 
   const updateStatus = useMutation({
     mutationFn: ({ id, status }) => api.patch(`/leads/${id}`, { status }),
-    onSuccess: () => { qc.invalidateQueries(['leads']); toast.success('Lead updated') },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['leads'] }); toast.success('Lead updated') },
+    onError: () => toast.error('Could not update lead'),
+  })
+
+  const createLead = useMutation({
+    mutationFn: form => api.post('/leads', { ...form, email: form.email || undefined }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['leads'] })
+      setShowCreate(false)
+      setNewLead(EMPTY_LEAD)
+      toast.success('Lead added')
+    },
+    onError: err => toast.error(err.response?.data?.error || 'Could not add lead'),
   })
 
   const leads = data?.leads || []
   const total = data?.total || 0
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+    <div className="page-wrap">
+      <div className="page-heading">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Leads</h1>
-          <p className="text-sm text-gray-400 mt-0.5">{total} contacts</p>
+          <h1>Leads</h1>
+          <p>{total} customer {total === 1 ? 'contact' : 'contacts'} · Track every new service request.</p>
         </div>
+        <button className="btn-primary flex items-center gap-2" onClick={() => setShowCreate(true)}><Plus size={17} /> Add lead</button>
       </div>
 
-      {/* Filters */}
-      <div className="flex gap-3 mb-6">
-        <div className="relative flex-1 max-w-xs">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input value={search} onChange={e => { setSearch(e.target.value); setPage(1) }}
-            className="input pl-9" placeholder="Search by name, phone, email…" />
-        </div>
-        <select value={status} onChange={e => { setStatus(e.target.value); setPage(1) }} className="input w-40">
+      <div className="list-toolbar">
+        <label className="calls-search lead-search">
+          <Search size={17} />
+          <input value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} className="!h-10" placeholder="Search by name, phone, or email" aria-label="Search leads" />
+        </label>
+        <select value={status} onChange={e => { setStatus(e.target.value); setPage(1) }} className="input status-select" aria-label="Filter leads by status">
           <option value="">All statuses</option>
           {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
       </div>
 
-      <div className="card overflow-hidden p-0">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-50 border-b border-gray-100">
-            <tr className="text-left text-xs text-gray-400 uppercase tracking-wider">
-              <th className="px-6 py-4 font-medium">Lead</th>
-              <th className="px-6 py-4 font-medium">Contact</th>
-              <th className="px-6 py-4 font-medium">Status</th>
-              <th className="px-6 py-4 font-medium">Source</th>
-              <th className="px-6 py-4 font-medium">Added</th>
-              <th className="px-6 py-4 font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-50">
-            {isLoading && [...Array(5)].map((_, i) => (
-              <tr key={i}><td colSpan={6} className="px-6 py-4"><div className="h-4 bg-gray-100 rounded animate-pulse" /></td></tr>
-            ))}
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead><tr><th>Customer</th><th>Contact</th><th>Status</th><th>Source</th><th>Added</th><th>Update status</th></tr></thead>
+          <tbody>
+            {isLoading && [...Array(5)].map((_, i) => <tr key={i}><td colSpan={6}><div className="h-4 animate-pulse rounded bg-gray-100" /></td></tr>)}
             {!isLoading && leads.map(lead => (
-              <tr key={lead.id} className="hover:bg-gray-50 transition-colors">
-                <td className="px-6 py-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-full bg-brand-100 text-brand-700 font-bold text-sm flex items-center justify-center">
-                      {(lead.name || lead.phone)?.[0]?.toUpperCase()}
-                    </div>
-                    <div>
-                      <p className="font-medium text-gray-900">{lead.name || 'Unknown'}</p>
-                      {lead.address && <p className="text-xs text-gray-400 flex items-center gap-1"><MapPin size={10} />{lead.address.substring(0, 30)}</p>}
-                    </div>
+              <tr key={lead.id}>
+                <td>
+                  <div className="caller-cell">
+                    <span className="lead-avatar">{(lead.name || lead.phone)?.[0]?.toUpperCase() || '?'}</span>
+                    <span><strong>{lead.name || 'Name not added'}</strong><small>{lead.address || 'Address not added'}</small></span>
                   </div>
                 </td>
-                <td className="px-6 py-4">
-                  <p className="flex items-center gap-1 text-gray-600"><Phone size={12} />{lead.phone}</p>
-                  {lead.email && <p className="flex items-center gap-1 text-gray-400 text-xs mt-0.5"><Mail size={10} />{lead.email}</p>}
-                </td>
-                <td className="px-6 py-4">
-                  <span className={STATUS_BADGE[lead.status] || 'badge-gray'}>{lead.status}</span>
-                </td>
-                <td className="px-6 py-4 text-gray-400 capitalize">{lead.source}</td>
-                <td className="px-6 py-4 text-gray-400 text-xs">{format(new Date(lead.created_at), 'MMM d, yyyy')}</td>
-                <td className="px-6 py-4">
+                <td><div className="contact-details"><span><Phone size={13} />{lead.phone}</span>{lead.email && <span><Mail size={13} />{lead.email}</span>}</div></td>
+                <td><span className={STATUS_BADGE[lead.status] || 'badge-gray'}>{lead.status}</span></td>
+                <td className="capitalize">{lead.source || '—'}</td>
+                <td>{format(new Date(lead.created_at), 'MMM d, yyyy')}</td>
+                <td>
                   <select
                     value={lead.status}
                     onChange={e => updateStatus.mutate({ id: lead.id, status: e.target.value })}
-                    className="text-xs border border-gray-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                    disabled={updateStatus.isPending}
+                    className="lead-status-select"
+                    aria-label={`Change status for ${lead.name || lead.phone}`}
                   >
                     {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
@@ -103,20 +98,47 @@ export default function LeadsPage() {
               </tr>
             ))}
             {!isLoading && leads.length === 0 && (
-              <tr><td colSpan={6} className="px-6 py-12 text-center text-gray-400">No leads found</td></tr>
+              <tr><td colSpan={6} className="table-empty">
+                <Users size={25} className="mx-auto mb-2 text-gray-300" />
+                {search || status ? 'No customers match these filters.' : 'No leads yet. Add a contact or wait for your first customer call.'}
+              </td></tr>
             )}
           </tbody>
         </table>
-        {total > 20 && (
-          <div className="flex items-center justify-between px-6 py-4 border-t border-gray-100">
-            <p className="text-sm text-gray-400">Showing {(page - 1) * 20 + 1}–{Math.min(page * 20, total)} of {total}</p>
-            <div className="flex gap-2">
-              <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="btn-secondary text-sm py-1.5 px-3">Prev</button>
-              <button onClick={() => setPage(p => p + 1)} disabled={page >= Math.ceil(total / 20)} className="btn-secondary text-sm py-1.5 px-3">Next</button>
-            </div>
-          </div>
-        )}
       </div>
+
+      {total > 20 && (
+        <div className="table-pagination">
+          <p>Showing {(page - 1) * 20 + 1}–{Math.min(page * 20, total)} of {total}</p>
+          <div className="flex gap-2">
+            <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="btn-secondary text-sm">Previous</button>
+            <button onClick={() => setPage(p => p + 1)} disabled={page >= Math.ceil(total / 20)} className="btn-secondary text-sm">Next</button>
+          </div>
+        </div>
+      )}
+
+      {showCreate && (
+        <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowCreate(false) }}>
+          <section className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="create-lead-title">
+            <div className="modal-header">
+              <div><h2 id="create-lead-title">Add a customer lead</h2><p>Save a contact so calls, messages, and bookings stay together.</p></div>
+              <button className="icon-button" onClick={() => setShowCreate(false)} aria-label="Close"><X size={18} /></button>
+            </div>
+            <form className="modal-body" onSubmit={e => { e.preventDefault(); createLead.mutate(newLead) }}>
+              <div className="form-grid">
+                <label><span className="form-label">Customer name</span><input className="input" value={newLead.name} onChange={e => setNewLead(f => ({ ...f, name: e.target.value }))} placeholder="Jamie Parker" /></label>
+                <label><span className="form-label">Phone number *</span><input className="input" type="tel" required value={newLead.phone} onChange={e => setNewLead(f => ({ ...f, phone: e.target.value }))} placeholder="+1 555 012 3456" /></label>
+                <label><span className="form-label">Email</span><input className="input" type="email" value={newLead.email} onChange={e => setNewLead(f => ({ ...f, email: e.target.value }))} placeholder="jamie@example.com" /></label>
+                <label><span className="form-label">Service address</span><span className="relative block"><MapPin size={15} className="absolute left-3 top-3 text-gray-400" /><input className="input pl-9" value={newLead.address} onChange={e => setNewLead(f => ({ ...f, address: e.target.value }))} placeholder="Street, city" /></span></label>
+              </div>
+              <div className="modal-actions">
+                <button type="button" className="btn-secondary" onClick={() => setShowCreate(false)}>Cancel</button>
+                <button type="submit" className="btn-primary flex items-center gap-2" disabled={createLead.isPending}><UserRoundPlus size={16} />{createLead.isPending ? 'Adding…' : 'Add lead'}</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   )
 }

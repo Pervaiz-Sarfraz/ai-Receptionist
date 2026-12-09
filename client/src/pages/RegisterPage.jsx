@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
+import { getPostAuthPath } from '../lib/authRedirect'
 import api from '../lib/api'
 import toast from 'react-hot-toast'
 import { Zap } from 'lucide-react'
@@ -20,6 +21,8 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false)
   const { setAuth } = useAuthStore()
   const navigate = useNavigate()
+  const location = useLocation()
+  const postAuthPath = getPostAuthPath(location)
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -28,7 +31,7 @@ export default function RegisterPage() {
       const { data } = await api.post('/auth/register', form)
       setAuth(data)
       toast.success('Account created! Welcome aboard 🎉')
-      navigate('/dashboard')
+      navigate(postAuthPath, { replace: true })
     } catch (err) {
       toast.error(err.response?.data?.error || 'Registration failed')
     } finally {
@@ -39,7 +42,7 @@ export default function RegisterPage() {
   const set = (key) => (e) => setForm(f => ({ ...f, [key]: e.target.value }))
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-brand-900 via-brand-700 to-brand-500 flex items-center justify-center p-4">
+    <div className="auth-shell">
       <div className="w-full max-w-lg">
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-white/10 backdrop-blur mb-4">
@@ -49,7 +52,7 @@ export default function RegisterPage() {
           <p className="text-brand-200 mt-1">Set up your AI receptionist in minutes</p>
         </div>
 
-        <div className="bg-white rounded-2xl shadow-2xl p-8">
+        <div className="auth-card">
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -87,7 +90,7 @@ export default function RegisterPage() {
             </button>
           </form>
           <p className="text-center text-sm text-gray-500 mt-4">
-            Already have an account? <Link to="/login" className="text-brand-600 font-medium hover:underline">Sign in</Link>
+            Already have an account? <Link to="/login" state={location.state} className="text-brand-600 font-medium hover:underline">Sign in</Link>
           </p>
         </div>
       </div>

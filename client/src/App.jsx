@@ -1,6 +1,7 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuthStore } from './stores/authStore'
 import Layout from './components/Layout'
+import LandingPage from './pages/LandingPage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import ForgotPasswordPage from './pages/ForgotPasswordPage'
@@ -17,12 +18,21 @@ import ReviewFormPage from './pages/ReviewFormPage'
 
 function ProtectedRoute({ children }) {
   const token = useAuthStore(s => s.token)
+  const location = useLocation()
   // If Supabase redirected to root with a recovery hash, send to /reset-password
   if (window.location.hash.includes('type=recovery')) {
     return <Navigate to={`/reset-password${window.location.hash}`} replace />
   }
-  if (!token) return <Navigate to="/login" replace />
+  if (!token) return <Navigate to="/login" state={{ from: location }} replace />
   return children
+}
+
+function LandingRoute() {
+  const token = useAuthStore(s => s.token)
+  if (window.location.hash.includes('type=recovery')) {
+    return <Navigate to={`/reset-password${window.location.hash}`} replace />
+  }
+  return token ? <Navigate to="/dashboard" replace /> : <LandingPage />
 }
 
 export default function App() {
@@ -30,19 +40,19 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         {/* Public */}
+        <Route path="/" element={<LandingRoute />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/review/:token" element={<ReviewFormPage />} />
 
-        {/* Protected */}
-        <Route path="/" element={
+        {/* Protected workspace */}
+        <Route element={
           <ProtectedRoute>
             <Layout />
           </ProtectedRoute>
         }>
-          <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="calls" element={<CallsPage />} />
           <Route path="leads" element={<LeadsPage />} />
@@ -53,7 +63,7 @@ export default function App() {
           <Route path="settings" element={<SettingsPage />} />
         </Route>
 
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   )
