@@ -34,14 +34,19 @@ const server = http.createServer(app);
 // Without this, express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
 app.set('trust proxy', 1);
 
-const allowedOrigins = process.env.NODE_ENV === 'production'
-  ? (process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',').map(s => s.trim()).filter(Boolean) : [])
-  : ['http://localhost:5173', 'http://localhost:3000'];
+function getAllowedOrigins() {
+  if (process.env.NODE_ENV !== 'production' && !isWorker) {
+    return ['http://localhost:5173', 'http://localhost:3000'];
+  }
+  return process.env.FRONTEND_URL
+    ? process.env.FRONTEND_URL.split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+}
 
 const corsOrigin = (origin, callback) => {
   // Allow same-origin / server-to-server requests with no Origin header
   if (!origin) return callback(null, true);
-  if (allowedOrigins.includes(origin)) return callback(null, true);
+  if (getAllowedOrigins().includes(origin)) return callback(null, true);
   return callback(new Error('Not allowed by CORS'));
 };
 

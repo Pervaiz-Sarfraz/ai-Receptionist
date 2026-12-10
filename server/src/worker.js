@@ -7,11 +7,15 @@ const { processDueFollowups } = schedulerModule;
 
 function syncEnvToProcess(env) {
   if (!env) return;
-  for (const [k, v] of Object.entries(env)) {
+  const keys = new Set([...Object.keys(env), ...Object.getOwnPropertyNames(env)]);
+  for (const k of keys) {
+    const v = env[k];
     if (typeof v === 'string') {
       process.env[k] = v;
     }
   }
+  if (typeof env.FRONTEND_URL === 'string') process.env.FRONTEND_URL = env.FRONTEND_URL;
+  if (typeof env.NODE_ENV === 'string') process.env.NODE_ENV = env.NODE_ENV;
 }
 
 let serverStarted = false;
