@@ -187,14 +187,30 @@ function askedForCallerPhone(message = '') {
     /\bwhat\b.{0,40}\b(?:phone number|caller id|number.{0,25}(?:calling from|called from))\b/.test(text);
 }
 
+function asksForAdditionalServiceRequest(message = '') {
+  const text = String(message).toLowerCase();
+  return /\b(?:another|additional|separate|second|one more|different)\s+(?:appointment|visit|booking)\b/.test(text) ||
+    /\b(?:another|additional|separate|second|one more)\s+service\s+(?:visit|appointment|call)\b/.test(text) ||
+    /\b(?:book|schedule)\b.{0,40}\b(?:another|additional|separate|second|one more)\b.{0,30}\b(?:appointment|visit|booking)\b/.test(text);
+}
+
 async function ensureCallServiceRequest({ call, business, lead, jobData, supabase, app }) {
   if (!call?.id || !hasServiceRequestDetails(jobData)) return { booking: null, created: false };
 
-  const { data: existing } = await supabase
-    .from('bookings')
-    .select('*')
-    .eq('call_id', call.id)
-    .maybeSingle();
+  // A call can contain more than one service request. Only update the active
+  // request referenced by conversation state; never select an arbitrary booking
+  // by call_id and overwrite a previously saved appointment.
+  let existing = null;
+  if (jobData.booking_id) {
+    const { data } = await supabase
+      .from('bookings')
+      .select('*')
+      .eq('id', jobData.booking_id)
+      .eq('business_id', business.id)
+      .eq('call_id', call.id)
+      .maybeSingle();
+    existing = data;
+  }
   if (existing) {
     if (existing.status !== 'pending') return { booking: existing, created: false };
     const emergency = jobData.urgency === 'emergency';
@@ -448,11 +464,29 @@ router.post('/voice/gather', async (req, res) => {
       extractJobData(messages, { callerPhone, timeZone: business.timezone || 'America/New_York' }),
     ]);
 
-    const jobData = { ...(conversation.state || {}) };
+    let jobData = { ...(conversation.state || {}) };
+    const startsNewRequest = Boolean(jobData.booking_id) && (
+      extracted?.new_service_request === true || asksForAdditionalServiceRequest(speech)
+    );
+    if (startsNewRequest) {
+      // Keep caller identity, but don't carry appointment-specific fields into
+      // the next request. The prior booking remains linked to its own ID.
+      jobData = {
+        customer_name: jobData.customer_name || null,
+        customer_phone: jobData.customer_phone || callerPhone,
+        urgency: 'normal',
+        preferred_date: null,
+        preferred_time: null,
+        request_created: false,
+        booking_id: null,
+      };
+    }
     for (const [key, value] of Object.entries(extracted || {})) {
+      if (key === 'new_service_request') continue;
       if (value !== null && value !== undefined && value !== '') jobData[key] = value;
     }
     jobData.customer_phone = jobData.customer_phone || callerPhone;
+    jobData.new_service_request = false;
 
     const request = await ensureCallServiceRequest({
       call,

@@ -88,6 +88,7 @@ ${channelRules}
 - Collect the service type, a brief description of the problem, urgency, and the complete service address (street, city, and state; ask for missing parts). Get the caller's name when convenient. Use the phone-system caller ID as the default callback number when available.
 - Treat burst pipes, active water leaks, gas smells, fire/electrical hazards, and similar immediate danger as emergencies. First collect the service address and problem, then save the emergency request for immediate dispatch. Do not delay an emergency to collect a name or preferred appointment time. Tell them a dispatcher or technician will call back as soon as possible; do not promise a specific arrival time.
 - For non-emergencies, ask for a preferred day and time after collecting the problem and address. If the call ends before scheduling, keep the request pending so the team can call to confirm a time.
+- If the caller asks for another distinct service visit after one request has been saved, handle it as a separate request and keep the earlier request's details intact.
 - If service type, problem, or address is unclear, ask a brief clarifying question rather than guessing.
 - Do NOT make up prices. Say "our technician will provide a quote on-site".
 - If asked something not in your knowledge base, say you'll have the owner follow up.
@@ -157,8 +158,11 @@ Return this exact JSON structure (use null for missing fields):
   "urgency": "normal",
   "preferred_date": null,
   "preferred_time": null,
-  "booking_confirmed": false
+  "booking_confirmed": false,
+  "new_service_request": false
 }
+
+Set new_service_request to true only when the most recent customer message clearly starts an additional, separate service visit after a prior request was saved. Set it to false for corrections, clarifications, or answers about the current appointment, including a date or time. When true, extract details for the newest request only; do not copy the prior request's service type, problem, address, or requested time unless the customer explicitly says they are the same. If the customer says the new request is at the same address, reuse the address they gave earlier.
 
 urgency options: "emergency", "urgent", "normal", "scheduled"`;
 
