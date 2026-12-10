@@ -82,35 +82,30 @@ jobs:
           VITE_API_URL: ${{ vars.API_BASE_URL }}
         run: npm run build
 
-      - name: Trigger Render API deployment
+      - name: Deploy Cloudflare Worker production API
         if: steps.freshness.outputs.deploy == 'true'
-        env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        shell: bash
-        run: |
-          if [[ -z "$RENDER_DEPLOY_HOOK_URL" ]]; then
-            echo "Missing production secret: RENDER_DEPLOY_HOOK_URL" >&2
-            exit 1
-          fi
-          response="$(curl --fail --silent --show-error --request POST "${RENDER_DEPLOY_HOOK_URL}&ref=${DEPLOY_SHA}")"
-          echo "Render accepted the production deployment: $response"
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: server
+          command: deploy --env="" --var FRONTEND_URL:${{ vars.FRONTEND_URL }} --var PUBLIC_URL:${{ vars.API_BASE_URL }} --var GOOGLE_REDIRECT_URI:${{ vars.API_BASE_URL }}/api/auth/google/callback
 
-      - name: Wait for the tested API commit to become healthy
+      - name: Wait for production API health check
         if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: |
-          for attempt in {1..40}; do
+          for attempt in {1..12}; do
             body="$(curl --fail --silent --show-error --max-time 10 "$API_HEALTH_URL" 2>/dev/null || true)"
             status="$(printf '%s' "$body" | jq -r '.status // empty' 2>/dev/null || true)"
-            deployed_sha="$(printf '%s' "$body" | jq -r '.commit // empty' 2>/dev/null || true)"
-            if [[ "$status" == "ok" && "$deployed_sha" == "$DEPLOY_SHA" ]]; then
-              echo "Production API is healthy at $deployed_sha."
+            if [[ "$status" == "ok" ]]; then
+              echo "Production API is healthy."
               exit 0
             fi
-            echo "Waiting for Render to serve $DEPLOY_SHA (attempt $attempt/40)."
-            sleep 15
+            echo "Waiting for production API at $API_HEALTH_URL (attempt $attempt/12)."
+            sleep 5
           done
-          echo "Production API did not report the expected commit at $API_HEALTH_URL." >&2
+          echo "Production API did not become healthy at $API_HEALTH_URL." >&2
           exit 1
 
       - name: Deploy Cloudflare Pages production site

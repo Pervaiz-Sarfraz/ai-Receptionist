@@ -1,0 +1,28 @@
+name = "ai-receptionist-api"
+main = "src/worker.js"
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+NODE_ENV = "production"
+CLOUDFLARE_WORKER = "true"
+USE_GROQ = "true"
+GROQ_MODEL = "openai/gpt-oss-20b"
+OPENAI_MODEL = "gpt-4o-mini"
+GOOGLE_CALENDAR_ID = "primary"
+SKIP_TWILIO_SIGNATURE = "false"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[env.staging]
+name = "ai-receptionist-api-staging"
+
+[env.staging.vars]
+NODE_ENV = "production"
+CLOUDFLARE_WORKER = "true"
+USE_GROQ = "true"
+GROQ_MODEL = "openai/gpt-oss-20b"
+OPENAI_MODEL = "gpt-4o-mini"
+GOOGLE_CALENDAR_ID = "primary"
+SKIP_TWILIO_SIGNATURE = "false"

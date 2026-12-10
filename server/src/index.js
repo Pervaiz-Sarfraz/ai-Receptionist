@@ -226,8 +226,8 @@ app.use('/api/uploads', uploadLimiter, uploadRoutes);
 app.use('/api/sms/send', smsLimiter);
 app.use('/api/sms', smsRoutes);
 
-// ─── Serve React in production ───────────────────────────────────────────────
-if (process.env.NODE_ENV === 'production') {
+// ─── Serve React in production (skip in Cloudflare Workers; frontend is on Pages) ──
+if (process.env.NODE_ENV === 'production' && process.env.CLOUDFLARE_WORKER !== 'true') {
   app.use(express.static(path.join(__dirname, '../../client/dist')));
   app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, '../../client/dist/index.html'));
