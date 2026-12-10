@@ -1,7 +1,10 @@
 name = "ai-receptionist-api"
-main = "src/worker.js"
-compatibility_date = "2025-05-01"
+main = "dist-worker/worker.mjs"
+compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
+
+[build]
+command = "node build-worker.mjs"
 
 [vars]
 NODE_ENV = "production"

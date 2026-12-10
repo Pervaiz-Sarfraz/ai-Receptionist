@@ -89,7 +89,7 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: server
-          command: deploy --env="" --var FRONTEND_URL:${{ vars.FRONTEND_URL }} --var PUBLIC_URL:${{ vars.API_BASE_URL }} --var GOOGLE_REDIRECT_URI:${{ vars.API_BASE_URL }}/api/auth/google/callback
+          command: deploy --env=""
 
       - name: Wait for production API health check
         if: steps.freshness.outputs.deploy == 'true'

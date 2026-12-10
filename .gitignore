@@ -7,6 +7,8 @@ node_modules/
 dist/
 build/
 client/dist/
+server/dist-worker/
+dist-worker/
 
 # Environment files and secrets (Strictly Ignored)
 .env

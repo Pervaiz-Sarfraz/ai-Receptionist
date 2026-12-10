@@ -45,39 +45,72 @@ const corsOrigin = (origin, callback) => {
   return callback(new Error('Not allowed by CORS'));
 };
 
-// ─── Socket.IO (real-time dashboard updates) ───────────────────────────────
-const io = new Server(server, {
-  cors: {
-    origin: corsOrigin,
-    methods: ['GET', 'POST'],
-    credentials: true,
-  },
-});
+const isWorker = typeof WebSocketPair !== 'undefined' || process.env.CLOUDFLARE_WORKER === 'true';
 
-// Make io available globally for event emissions from services
-app.set('io', io);
+/** Worker-safe rate-limit store without top-level setInterval (CF Workers disallow timers in global scope). */
+function createLazyRateLimitStore(windowMs) {
+  const hits = new Map();
+  return {
+    increment(key) {
+      const now = Date.now();
+      const entry = hits.get(key);
+      if (!entry || entry.resetTime <= now) {
+        const next = { totalHits: 1, resetTime: new Date(now + windowMs) };
+        hits.set(key, next);
+        return next;
+      }
+      entry.totalHits += 1;
+      return { totalHits: entry.totalHits, resetTime: entry.resetTime };
+    },
+    decrement(key) {
+      const entry = hits.get(key);
+      if (entry && entry.totalHits > 0) entry.totalHits -= 1;
+    },
+    resetKey(key) {
+      hits.delete(key);
+    },
+    resetAll() {
+      hits.clear();
+    },
+  };
+}
 
-// Require valid Supabase JWT on every WebSocket connection
-io.use(authenticateSocket);
+// ─── Socket.IO (real-time dashboard updates — disabled in stateless Workers) ─
+let io = null;
+if (!isWorker) {
+  io = new Server(server, {
+    cors: {
+      origin: corsOrigin,
+      methods: ['GET', 'POST'],
+      credentials: true,
+    },
+  });
 
-io.on('connection', (socket) => {
-  logger.info(`Socket connected: ${socket.id} (business=${socket.user.business_id})`);
-  // Automatically join the authenticated user's own business room
-  socket.join(`business:${socket.user.business_id}`);
+  // Make io available globally for event emissions from services
+  app.set('io', io);
 
-  socket.on('join:business', (businessId) => {
-    // Prevent cross-tenant room eavesdropping
-    if (businessId !== socket.user.business_id) {
-      logger.warn(`Socket ${socket.id} attempted unauthorized join to business:${businessId}`);
-      return;
-    }
+  // Require valid Supabase JWT on every WebSocket connection
+  io.use(authenticateSocket);
+
+  io.on('connection', (socket) => {
+    logger.info(`Socket connected: ${socket.id} (business=${socket.user.business_id})`);
+    // Automatically join the authenticated user's own business room
     socket.join(`business:${socket.user.business_id}`);
-  });
 
-  socket.on('disconnect', () => {
-    logger.info(`Socket disconnected: ${socket.id}`);
+    socket.on('join:business', (businessId) => {
+      // Prevent cross-tenant room eavesdropping
+      if (businessId !== socket.user.business_id) {
+        logger.warn(`Socket ${socket.id} attempted unauthorized join to business:${businessId}`);
+        return;
+      }
+      socket.join(`business:${socket.user.business_id}`);
+    });
+
+    socket.on('disconnect', () => {
+      logger.info(`Socket disconnected: ${socket.id}`);
+    });
   });
-});
+}
 
 // ─── HTTPS Enforcement (Production) ─────────────────────────────────────────
 if (process.env.NODE_ENV === 'production') {
@@ -122,52 +155,21 @@ app.use(cors({
 }));
 
 // ─── Rate Limiting ──────────────────────────────────────────────────────────
-const generalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200,
-  message: { error: 'Too many requests, please try again later.' },
+const makeLimiter = (windowMs, max, message) => rateLimit({
+  windowMs,
+  max,
+  ...(message ? { message } : {}),
   standardHeaders: true,
   legacyHeaders: false,
+  ...(isWorker ? { store: createLazyRateLimitStore(windowMs) } : {}),
 });
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 15,
-  message: { error: 'Too many authentication attempts, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const smsLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
-  message: { error: 'Too many SMS requests, please slow down.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const uploadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
-  message: { error: 'Too many upload requests, please slow down.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const reviewLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  message: { error: 'Too many requests, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const webhookLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000,
-  max: 100, // Twilio can send many webhooks per minute
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+const generalLimiter = makeLimiter(15 * 60 * 1000, 200, { error: 'Too many requests, please try again later.' });
+const authLimiter    = makeLimiter(15 * 60 * 1000, 15,  { error: 'Too many authentication attempts, please try again later.' });
+const smsLimiter     = makeLimiter(15 * 60 * 1000, 30,  { error: 'Too many SMS requests, please slow down.' });
+const uploadLimiter  = makeLimiter(15 * 60 * 1000, 30,  { error: 'Too many upload requests, please slow down.' });
+const reviewLimiter  = makeLimiter(15 * 60 * 1000, 20,  { error: 'Too many requests, please try again later.' });
+const webhookLimiter = makeLimiter(1 * 60 * 1000,  100);
 
 // Apply general limiter to all routes EXCEPT webhooks (they have their own limiter)
 app.use((req, res, next) => {
