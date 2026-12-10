@@ -1,0 +1,126 @@
+name: Deploy production
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy production API and frontend
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
+      SOURCE_BRANCH: main
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+      FRONTEND_URL: ${{ vars.FRONTEND_URL }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+
+    steps:
+      - name: Skip if a newer production commit exists
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          latest_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SOURCE_BRANCH}" --jq '.object.sha')"
+          if [[ "$latest_sha" == "$DEPLOY_SHA" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Production is already ahead; skipping superseded commit $DEPLOY_SHA."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the tested commit
+        if: steps.freshness.outputs.deploy == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: steps.freshness.outputs.deploy == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.freshness.outputs.deploy == 'true'
+        run: npm ci
+
+      - name: Validate production configuration
+        if: steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        run: |
+          for name in API_BASE_URL API_HEALTH_URL FRONTEND_URL CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_PAGES_PROJECT; do
+            if [[ -z "${!name}" ]]; then
+              echo "Missing required production environment variable: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Build frontend for production
+        if: steps.freshness.outputs.deploy == 'true'
+        env:
+          VITE_API_URL: ${{ vars.API_BASE_URL }}
+        run: npm run build
+
+      - name: Trigger Render API deployment
+        if: steps.freshness.outputs.deploy == 'true'
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        shell: bash
+        run: |
+          if [[ -z "$RENDER_DEPLOY_HOOK_URL" ]]; then
+            echo "Missing production secret: RENDER_DEPLOY_HOOK_URL" >&2
+            exit 1
+          fi
+          response="$(curl --fail --silent --show-error --request POST "${RENDER_DEPLOY_HOOK_URL}&ref=${DEPLOY_SHA}")"
+          echo "Render accepted the production deployment: $response"
+
+      - name: Wait for the tested API commit to become healthy
+        if: steps.freshness.outputs.deploy == 'true'
+        shell: bash
+        run: |
+          for attempt in {1..40}; do
+            body="$(curl --fail --silent --show-error --max-time 10 "$API_HEALTH_URL" 2>/dev/null || true)"
+            status="$(printf '%s' "$body" | jq -r '.status // empty' 2>/dev/null || true)"
+            deployed_sha="$(printf '%s' "$body" | jq -r '.commit // empty' 2>/dev/null || true)"
+            if [[ "$status" == "ok" && "$deployed_sha" == "$DEPLOY_SHA" ]]; then
+              echo "Production API is healthy at $deployed_sha."
+              exit 0
+            fi
+            echo "Waiting for Render to serve $DEPLOY_SHA (attempt $attempt/40)."
+            sleep 15
+          done
+          echo "Production API did not report the expected commit at $API_HEALTH_URL." >&2
+          exit 1
+
+      - name: Deploy Cloudflare Pages production site
+        if: steps.freshness.outputs.deploy == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy client/dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT }} --branch=main
+
+      - name: Check production frontend
+        if: steps.freshness.outputs.deploy == 'true'
+        run: curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-connrefused "$FRONTEND_URL"

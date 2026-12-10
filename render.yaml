@@ -1,36 +1,44 @@
-# ============================================================
-#  render.yaml — Deploy BOTH server + client on Render (free)
-#  https://render.com → New → Blueprint → connect your repo
-# ============================================================
+# Render Blueprint for the API. Cloudflare Pages serves the frontend.
+# Pushes deploy only after the matching GitHub Actions pipeline runs.
 services:
-  # ── Backend API Server ─────────────────────────────────────
   - type: web
-    name: ai-receptionist-api
+    name: ai-receptionist-api-staging
     runtime: node
     plan: free
-    rootDir: server
-    buildCommand: npm install --legacy-peer-deps
+    branch: develop
+    buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /health
+    autoDeployTrigger: off
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
         value: 10000
       - key: JWT_SECRET
-        generateValue: true          # Render auto-generates a secret
+        generateValue: true
+      - key: OAUTH_STATE_SECRET
+        generateValue: true
       - key: USE_GROQ
         value: "true"
       - key: GROQ_API_KEY
-        sync: false                  # Set manually in Render dashboard
+        sync: false
       - key: GROQ_MODEL
-        value: openai/gpt-oss-120b
+        value: openai/gpt-oss-20b
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
       - key: TWILIO_ACCOUNT_SID
         sync: false
       - key: TWILIO_AUTH_TOKEN
         sync: false
       - key: TWILIO_PHONE_NUMBER
         sync: false
+      - key: TWILIO_MESSAGING_SERVICE_SID
+        sync: false
+      - key: SKIP_TWILIO_SIGNATURE
+        value: "false"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY
@@ -43,7 +51,77 @@ services:
         sync: false
       - key: CLOUDINARY_API_SECRET
         sync: false
-      - key: RESEND_API_KEY
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: GOOGLE_CALENDAR_ID
+        value: primary
+      - key: FRONTEND_URL
+        sync: false
+      - key: BUSINESS_NAME
+        sync: false
+      - key: BUSINESS_PHONE
+        sync: false
+      - key: BUSINESS_TIMEZONE
+        sync: false
+      - key: PUBLIC_URL
+        fromService:
+          type: web
+          name: ai-receptionist-api-staging
+          envVarKey: RENDER_EXTERNAL_URL
+
+  - type: web
+    name: ai-receptionist-api
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: off
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OAUTH_STATE_SECRET
+        generateValue: true
+      - key: USE_GROQ
+        value: "true"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_PHONE_NUMBER
+        sync: false
+      - key: TWILIO_MESSAGING_SERVICE_SID
+        sync: false
+      - key: SKIP_TWILIO_SIGNATURE
+        value: "false"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
         sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
@@ -51,27 +129,18 @@ services:
         sync: false
       - key: GOOGLE_REDIRECT_URI
         sync: false
+      - key: GOOGLE_CALENDAR_ID
+        value: primary
       - key: FRONTEND_URL
-        sync: false                  # Set to your Vercel URL after deploy
+        sync: false
       - key: BUSINESS_NAME
         sync: false
       - key: BUSINESS_PHONE
         sync: false
       - key: BUSINESS_TIMEZONE
-        value: America/New_York
-
-  # ── Frontend (Static Site) ─────────────────────────────────
-  - type: web
-    name: ai-receptionist-ui
-    runtime: static
-    plan: free
-    rootDir: client
-    buildCommand: npm install --legacy-peer-deps && npm run build
-    staticPublishPath: dist
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
-    envVars:
-      - key: VITE_API_URL
-        sync: false                  # Set to your Render API URL
+        sync: false
+      - key: PUBLIC_URL
+        fromService:
+          type: web
+          name: ai-receptionist-api
+          envVarKey: RENDER_EXTERNAL_URL

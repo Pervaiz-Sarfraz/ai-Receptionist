@@ -174,6 +174,8 @@ describe('Security Hardening Verification', () => {
   test('Security headers are present and X-Powered-By is disabled', async () => {
     const res = await request('GET', '/health');
     assert.equal(res.status, 200);
+    assert.equal(res.json.status, 'ok');
+    assert.ok(Object.hasOwn(res.json, 'commit'));
     assert.equal(res.headers.get('x-powered-by'), null);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('x-frame-options'), 'DENY');

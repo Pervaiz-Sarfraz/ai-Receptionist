@@ -8,7 +8,7 @@
 
 | Feature | How |
 |---|---|
-| AI answers inbound calls | Twilio Voice + Groq LLaMA-3 (FREE) |
+| AI answers inbound calls | Twilio Voice + Groq (quota-limited) |
 | Understands service needs | Conversational AI qualifies every lead |
 | Books appointments | Checks availability, creates Google Calendar events |
 | Missed-call text-back | Automatic SMS within seconds of a missed call |
@@ -23,21 +23,23 @@
 
 | Service | Purpose | Free Tier |
 |---|---|---|
-| **Groq** | LLM inference (AI brain) | Unlimited, ultra-fast |
-| **Twilio** | Phone + SMS | \$15 trial credit + free number |
-| **Supabase** | PostgreSQL database + Auth | 500 MB, 2 projects |
-| **Cloudinary** | Photo uploads | 25 GB |
-| **Resend** | Email notifications | 3,000 emails/month |
-| **Google Calendar** | Availability + events | Free |
-| **ngrok** | Local Twilio webhooks (dev) | Free tier |
-| **Render/Railway** | Server hosting | Free tier |
-| **Vercel/Netlify** | Frontend hosting | Free tier |
+| **Groq** | LLM inference (AI brain) | Free usage tier; model and rate limits apply |
+| **Twilio** | Phone + SMS | Usage-based; trial offers may be available |
+| **Supabase** | PostgreSQL database + Auth | Free plan with usage and inactivity limits |
+| **Cloudinary** | Photo uploads | Free plan with usage limits |
+| **Resend** | Email notifications | Free quota with limits |
+| **Google Calendar** | Availability + events | Free within current quotas |
+| **ngrok** | Local Twilio webhooks (dev) | Free plan limits apply |
+| **Render** | API hosting | Free services can sleep; limits apply |
+| **Cloudflare Pages** | Frontend hosting | Free plan limits apply |
 
-**Total cost to launch: \$0** (until you scale)
+**Operating cost:** It can be $0 while provider free allowances cover usage. Phone numbers, calls, and SMS can incur charges. Budget for usage and always-on compute before relying on this for live customer calls.
 
 ---
 
 ## 🚀 Quick Start
+
+For the staging and production deployment workflow, see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ### 1. Clone & Install
 
@@ -60,12 +62,12 @@ cp .env.example server/.env
 
 1. Create a free [Supabase](https://supabase.com) project
 2. Open **SQL Editor** in Supabase dashboard
-3. Paste the contents of `server/src/db/migration.sql` and run it
+3. Run `server/src/db/migration.sql`, then `server/src/db/rls_policies.sql`
 
 ### 4. Get a Twilio Number
 
-1. Sign up at [twilio.com](https://twilio.com) (free \$15 credit)
-2. Buy a local phone number (~\$1/month, covered by trial)
+1. Sign up at [twilio.com](https://twilio.com); trial availability and restrictions vary
+2. Acquire a local phone number; number, call, and SMS charges depend on your country and usage
 3. Set webhook URLs in Twilio console:
    - **Voice webhook**: `https://your-ngrok-url/api/webhooks/voice/inbound`
    - **SMS webhook**: `https://your-ngrok-url/api/webhooks/sms/inbound`
@@ -73,7 +75,7 @@ cp .env.example server/.env
 
 ### 5. Get Free AI (Groq)
 
-1. Sign up at [console.groq.com](https://console.groq.com) — 100% free
+1. Sign up at [console.groq.com](https://console.groq.com); free usage is subject to quota and model availability
 2. Create API key → paste in `.env` as `GROQ_API_KEY`
 3. Set `USE_GROQ=true` in `.env`
 

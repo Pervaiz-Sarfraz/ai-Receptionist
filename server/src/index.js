@@ -200,7 +200,12 @@ if (process.env.NODE_ENV !== 'test') {
 
 // ─── Health Check ───────────────────────────────────────────────────────────
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString(), uptime: process.uptime() });
+  res.json({
+    status: 'ok',
+    commit: process.env.RENDER_GIT_COMMIT || null,
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime(),
+  });
 });
 
 // ─── API Routes ─────────────────────────────────────────────────────────────

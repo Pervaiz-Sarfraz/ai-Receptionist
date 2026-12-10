@@ -18,7 +18,7 @@
     "react-hot-toast": "^2.4.1",
     "react-router-dom": "^7.1.0",
     "recharts": "^2.14.1",
-    "socket.io-client": "^4.8.1",
+    "socket.io-client": "^4.8.4",
     "zustand": "^5.0.2"
   },
   "devDependencies": {
