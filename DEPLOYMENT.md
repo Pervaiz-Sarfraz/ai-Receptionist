@@ -11,6 +11,7 @@ GitHub Actions runs the backend tests, builds the frontend, and checks npm advis
 
 Before these workflows are merged into `main`, create the GitHub `production` environment and configure required reviewers. The first successful push to `main` queues a production deployment; leave it pending until staging has been deployed and accepted.
 
+
 ## 1. Prepare the branches
 
 Keep `main` as production and create `develop` from the latest `main` commit. Work on feature branches and merge them into `develop` through pull requests. After staging checks pass, merge `develop` into `main` through a pull request.
