@@ -1,9 +1,7 @@
 name: Deploy staging
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [develop]
 
 permissions:
@@ -16,15 +14,11 @@ concurrency:
 jobs:
   deploy:
     name: Deploy staging API and frontend
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: staging
     env:
-      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
+      DEPLOY_SHA: ${{ github.sha }}
       SOURCE_BRANCH: develop
       API_BASE_URL: ${{ vars.API_BASE_URL }}
       API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
@@ -47,11 +41,11 @@ jobs:
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Check out the tested commit
+      - name: Check out the deployment commit
         if: steps.freshness.outputs.deploy == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -64,6 +58,14 @@ jobs:
       - name: Install dependencies
         if: steps.freshness.outputs.deploy == 'true'
         run: npm ci
+
+      - name: Run tests
+        if: steps.freshness.outputs.deploy == 'true'
+        run: npm test
+
+      - name: Check dependency advisories
+        if: steps.freshness.outputs.deploy == 'true'
+        run: npm audit --audit-level=high
 
       - name: Validate staging configuration
         if: steps.freshness.outputs.deploy == 'true'
