@@ -8,6 +8,7 @@ const compression = require('compression');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
+const { getRateLimitKey } = require('./utils/rate-limit-ip');
 
 const logger = require('./utils/logger');
 const { initializeDatabase } = require('./db');
@@ -51,11 +52,13 @@ const corsOrigin = (origin, callback) => {
 };
 
 const isWorker = typeof WebSocketPair !== 'undefined' || process.env.CLOUDFLARE_WORKER === 'true';
+const ipKeyGenerator = rateLimit.ipKeyGenerator;
 
 /** Worker-safe rate-limit store without top-level setInterval (CF Workers disallow timers in global scope). */
 function createLazyRateLimitStore(windowMs) {
   const hits = new Map();
   return {
+    localKeys: true,
     increment(key) {
       const now = Date.now();
       const entry = hits.get(key);
@@ -166,6 +169,10 @@ const makeLimiter = (windowMs, max, message) => rateLimit({
   ...(message ? { message } : {}),
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => getRateLimitKey(req, {
+    workerMode: isWorker,
+    ipKeyGenerator,
+  }),
   ...(isWorker ? { store: createLazyRateLimitStore(windowMs) } : {}),
 });
 
@@ -196,7 +203,7 @@ app.use('/api/webhooks', (req, res, next) => {
 
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
-app.use(compression());
+if (!isWorker) app.use(compression());
 
 // ─── Logging ────────────────────────────────────────────────────────────────
 if (process.env.NODE_ENV !== 'test') {

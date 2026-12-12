@@ -43,7 +43,17 @@ function createQueryBuilder(table) {
       if (table === 'users') {
         const idFilter = filters.find(([c]) => c === 'id')?.[1];
         if (idFilter === OWNER_ID) {
-          return { data: { id: OWNER_ID, email: 'owner@a.test', role: 'owner', business_id: BIZ_A }, error: null };
+          return {
+            data: {
+              id: OWNER_ID,
+              email: 'owner@a.test',
+              name: 'Owner',
+              role: 'owner',
+              business_id: BIZ_A,
+              businesses: { id: BIZ_A, name: 'Biz A', description: 'x'.repeat(1200) },
+            },
+            error: null,
+          };
         }
         if (idFilter === STAFF_ID) {
           return { data: { id: STAFF_ID, email: 'staff@a.test', role: 'staff', business_id: BIZ_A }, error: null };
@@ -112,7 +122,16 @@ require.cache[dbPath] = {
     getSupabase: () => mockSupabase,
     getAuthClient: () => ({
       auth: {
-        async signInWithPassword() {
+        async signInWithPassword({ email, password }) {
+          if (email === 'owner@example.com' && password === 'correct-password') {
+            return {
+              data: {
+                session: { access_token: 'test-session-token' },
+                user: { id: OWNER_ID, email },
+              },
+              error: null,
+            };
+          }
           return { data: { session: null }, error: { message: 'Invalid login credentials' } };
         },
         async resetPasswordForEmail() {
@@ -313,6 +332,83 @@ describe('Security Hardening Verification', () => {
     });
     assert.equal(forgotRes.status, 200);
     assert.ok(!forgotRes.text.includes('Supabase'));
+  });
+
+  test('Successful login remains valid JSON when gzip is accepted', async () => {
+    const res = await request('POST', '/api/auth/login', {
+      headers: { 'Accept-Encoding': 'gzip' },
+      body: { email: 'owner@example.com', password: 'correct-password' },
+    });
+
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('content-type')?.includes('application/json'));
+    assert.equal(res.headers.get('content-encoding'), 'gzip');
+    assert.equal(res.json.token, 'test-session-token');
+    assert.equal(res.json.user.id, OWNER_ID);
+    assert.equal(res.json.business.id, BIZ_A);
+    assert.equal(res.json.business.description, 'x'.repeat(1200));
+  });
+
+  test('Worker-mode login remains plain parseable JSON when br and gzip are accepted', async () => {
+    const indexPath = require.resolve('../src/index');
+    const nodeIndexModule = require.cache[indexPath];
+    const previousWorkerFlag = process.env.CLOUDFLARE_WORKER;
+    let workerServer;
+
+    try {
+      process.env.CLOUDFLARE_WORKER = 'true';
+      delete require.cache[indexPath];
+      ({ server: workerServer } = require('../src/index'));
+    } finally {
+      if (previousWorkerFlag === undefined) delete process.env.CLOUDFLARE_WORKER;
+      else process.env.CLOUDFLARE_WORKER = previousWorkerFlag;
+      require.cache[indexPath] = nodeIndexModule;
+    }
+
+    const workerBaseUrl = await new Promise((resolve) => {
+      workerServer.listen(0, '127.0.0.1', () => {
+        resolve(`http://127.0.0.1:${workerServer.address().port}`);
+      });
+    });
+
+    try {
+      const res = await fetch(`${workerBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Accept-Encoding': 'br, gzip',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: 'owner@example.com', password: 'correct-password' }),
+      });
+      const text = await res.text();
+
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type')?.includes('application/json'), true);
+      assert.equal(res.headers.get('content-encoding'), null);
+      const json = JSON.parse(text);
+      assert.equal(json.token, 'test-session-token');
+      assert.equal(json.user.id, OWNER_ID);
+      assert.equal(json.business.id, BIZ_A);
+      assert.equal(json.business.description, 'x'.repeat(1200));
+
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        const limited = await fetch(`${workerBaseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: {
+            'Accept-Encoding': 'br, gzip',
+            'CF-Connecting-IP': '198.51.100.31',
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': `192.0.2.${attempt + 1}`,
+          },
+          body: JSON.stringify({ email: 'owner@example.com', password: 'wrong-password' }),
+        });
+
+        if (attempt < 15) assert.notEqual(limited.status, 429);
+        else assert.equal(limited.status, 429);
+      }
+    } finally {
+      await new Promise((resolve, reject) => workerServer.close((error) => error ? reject(error) : resolve()));
+    }
   });
 
   test('Auth rate limiter triggers 429 after repeated failed login attempts', async () => {

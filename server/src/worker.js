@@ -1,9 +1,11 @@
 import { httpServerHandler } from 'cloudflare:node';
 import indexModule from './index.js';
 import schedulerModule from './services/scheduler.js';
+import workerResponseModule from './utils/worker-response.js';
 
 const { app, server } = indexModule;
 const { processDueFollowups } = schedulerModule;
+const { preservePrecompressedResponse } = workerResponseModule;
 
 function syncEnvToProcess(env) {
   if (!env) return;
@@ -28,7 +30,8 @@ export default {
       server.listen(8080);
       serverStarted = true;
     }
-    return expressHandler.fetch(request, env, ctx);
+    const response = await expressHandler.fetch(request, env, ctx);
+    return preservePrecompressedResponse(response);
   },
 
   async scheduled(event, env, ctx) {
