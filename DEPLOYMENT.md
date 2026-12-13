@@ -1,6 +1,6 @@
 # Deployment
 
-This repository targets a staged release flow:
+This repository targets a staged release flow. The API runs on Render because it hosts both Express routes and the authenticated Socket.IO server; Cloudflare Pages serves the frontend.
 
 | Environment | Branch | Frontend | API | Database |
 | --- | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ The same secret and variable names are used in each environment; their values mu
 
 1. Merge a feature branch into `develop`.
 2. Confirm the **CI** workflow passes.
-3. The staging workflow deploys the API, waits for `/health` to report the tested commit, then builds and deploys the frontend.
+3. The staging workflow triggers the Render API deploy, waits for `/health` to report the tested commit, then builds and deploys the frontend.
 4. Test registration, login, calls, SMS, calendar booking, reminders, uploads, and dashboard updates in staging.
 5. Merge `develop` into `main` only after staging is accepted.
 6. Approve the production deployment when GitHub pauses at the `production` environment.
@@ -96,6 +96,7 @@ To roll back, revert the release commit through a pull request and let CI and th
 ## Repository notes
 
 - The API is Express + Socket.IO, the frontend is a Vite React single-page app, and the root npm lockfile covers both workspaces.
+- Set each GitHub environment's `API_BASE_URL` and `API_HEALTH_URL` to its Render service URL. Do not point them at `workers.dev`: the Cloudflare Worker adapter disables Socket.IO, so `/socket.io` returns 404 there. Set `RENDER_DEPLOY_HOOK_URL` to that environment's Render deploy hook.
 - CI currently runs the existing backend security tests, the frontend production build, and `npm audit`; the repository does not define a lint script yet.
 - `vercel.json` remains a frontend-only fallback. Keep the Vercel project root at the repository root and set `VITE_API_URL` to the matching API origin in Vercel's build environment.
 - `server/.env` is ignored by Git and is not tracked. Store deployment credentials only in provider settings and GitHub environment secrets.

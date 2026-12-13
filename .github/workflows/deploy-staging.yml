@@ -25,6 +25,7 @@ jobs:
       FRONTEND_URL: ${{ vars.FRONTEND_URL }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
 
     steps:
       - name: Skip if a newer staging commit exists
@@ -71,7 +72,7 @@ jobs:
         if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: |
-          for name in API_BASE_URL API_HEALTH_URL FRONTEND_URL CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_PAGES_PROJECT; do
+          for name in API_BASE_URL API_HEALTH_URL FRONTEND_URL CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_PAGES_PROJECT RENDER_DEPLOY_HOOK_URL; do
             if [[ -z "${!name}" ]]; then
               echo "Missing required staging environment variable: $name" >&2
               exit 1
@@ -84,30 +85,28 @@ jobs:
           VITE_API_URL: ${{ vars.API_BASE_URL }}
         run: npm run build
 
-      - name: Deploy Cloudflare Worker staging API
+      - name: Deploy staging API on Render
         if: steps.freshness.outputs.deploy == 'true'
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: server
-          command: deploy --env staging
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: curl --fail --silent --show-error --retry 3 --retry-delay 2 --request POST "$RENDER_DEPLOY_HOOK_URL"
 
       - name: Wait for staging API health check
         if: steps.freshness.outputs.deploy == 'true'
         shell: bash
         run: |
-          for attempt in {1..12}; do
+          for attempt in {1..36}; do
             body="$(curl --fail --silent --show-error --max-time 10 "$API_HEALTH_URL" 2>/dev/null || true)"
             status="$(printf '%s' "$body" | jq -r '.status // empty' 2>/dev/null || true)"
-            if [[ "$status" == "ok" ]]; then
-              echo "Staging API is healthy."
+            commit="$(printf '%s' "$body" | jq -r '.commit // empty' 2>/dev/null || true)"
+            if [[ "$status" == "ok" && "$commit" == "$DEPLOY_SHA" ]]; then
+              echo "Staging API is healthy on the tested commit."
               exit 0
             fi
-            echo "Waiting for staging API at $API_HEALTH_URL (attempt $attempt/12)."
-            sleep 5
+            echo "Waiting for tested commit at the staging API (attempt $attempt/36)."
+            sleep 10
           done
-          echo "Staging API did not become healthy at $API_HEALTH_URL." >&2
+          echo "Staging API did not report tested commit $DEPLOY_SHA at $API_HEALTH_URL." >&2
           exit 1
 
       - name: Deploy Cloudflare Pages staging site
