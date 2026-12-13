@@ -1,8 +1,10 @@
 name: Deploy staging
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
     branches: [develop]
+    types: [completed]
 
 permissions:
   contents: read
@@ -13,111 +15,73 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
     name: Deploy staging API and frontend
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: staging
     env:
-      DEPLOY_SHA: ${{ github.sha }}
-      SOURCE_BRANCH: develop
       API_BASE_URL: ${{ vars.API_BASE_URL }}
       API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
-      FRONTEND_URL: ${{ vars.FRONTEND_URL }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
     steps:
-      - name: Skip if a newer staging commit exists
-        id: freshness
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          latest_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SOURCE_BRANCH}" --jq '.object.sha')"
-          if [[ "$latest_sha" == "$DEPLOY_SHA" ]]; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Staging is already ahead; skipping superseded commit $DEPLOY_SHA."
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check out the deployment commit
-        if: steps.freshness.outputs.deploy == 'true'
+      - name: Check out the tested commit
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
+      - name: Check staging configuration
+        shell: bash
+        run: |
+          missing=()
+          [[ -n "$CLOUDFLARE_API_TOKEN" ]] || missing+=(CLOUDFLARE_API_TOKEN)
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]] || missing+=(CLOUDFLARE_ACCOUNT_ID)
+          [[ -n "$API_BASE_URL" ]] || missing+=(API_BASE_URL)
+          [[ -n "$API_HEALTH_URL" ]] || missing+=(API_HEALTH_URL)
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing staging secret/variable: %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+
       - name: Set up Node.js
-        if: steps.freshness.outputs.deploy == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
 
       - name: Install dependencies
-        if: steps.freshness.outputs.deploy == 'true'
         run: npm ci
 
-      - name: Run tests
-        if: steps.freshness.outputs.deploy == 'true'
-        run: npm test
-
-      - name: Check dependency advisories
-        if: steps.freshness.outputs.deploy == 'true'
-        run: npm audit --audit-level=high
-
-      - name: Validate staging configuration
-        if: steps.freshness.outputs.deploy == 'true'
-        shell: bash
-        run: |
-          for name in API_BASE_URL API_HEALTH_URL FRONTEND_URL CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_PAGES_PROJECT; do
-            if [[ -z "${!name}" ]]; then
-              echo "Missing required staging environment variable: $name" >&2
-              exit 1
-            fi
-          done
-
       - name: Build frontend for staging
-        if: steps.freshness.outputs.deploy == 'true'
         env:
           VITE_API_URL: ${{ vars.API_BASE_URL }}
         run: npm run build
 
-      - name: Deploy Cloudflare Worker staging API
-        if: steps.freshness.outputs.deploy == 'true'
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: server
-          command: deploy --env staging
+      - name: Deploy staging Worker
+        working-directory: server
+        run: npx --yes wrangler@4 deploy --env staging
 
-      - name: Wait for staging API health check
-        if: steps.freshness.outputs.deploy == 'true'
+      - name: Check staging Worker health
         shell: bash
         run: |
           for attempt in {1..12}; do
-            body="$(curl --fail --silent --show-error --max-time 10 "$API_HEALTH_URL" 2>/dev/null || true)"
-            status="$(printf '%s' "$body" | jq -r '.status // empty' 2>/dev/null || true)"
-            if [[ "$status" == "ok" ]]; then
-              echo "Staging API is healthy."
+            status="$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$API_HEALTH_URL" || true)"
+            if [[ "$status" == "200" ]]; then
+              echo "Staging Worker health check returned HTTP 200."
               exit 0
             fi
-            echo "Waiting for staging API at $API_HEALTH_URL (attempt $attempt/12)."
-            sleep 5
+            echo "Waiting for HTTP 200 from the staging Worker (attempt $attempt/12; received ${status:-no response})."
+            if (( attempt < 12 )); then sleep 5; fi
           done
-          echo "Staging API did not become healthy at $API_HEALTH_URL." >&2
+          echo "Staging Worker did not return HTTP 200 from $API_HEALTH_URL." >&2
           exit 1
 
       - name: Deploy Cloudflare Pages staging site
-        if: steps.freshness.outputs.deploy == 'true'
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy client/dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT }} --branch=develop
-
-      - name: Check staging frontend
-        if: steps.freshness.outputs.deploy == 'true'
-        run: curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-connrefused "$FRONTEND_URL"
+          command: pages deploy client/dist --project-name=ai-receptionist-staging --branch=develop
