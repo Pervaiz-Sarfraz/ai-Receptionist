@@ -5,19 +5,19 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  checks:
+  test:
     name: Test, build, and audit
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -41,3 +41,159 @@ jobs:
 
       - name: Check dependency advisories
         run: npm audit --audit-level=high
+
+  deploy-staging:
+    if: >-
+      github.ref == 'refs/heads/develop' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    name: Deploy staging API and frontend
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    env:
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check staging configuration
+        shell: bash
+        run: |
+          missing=()
+          [[ -n "$CLOUDFLARE_API_TOKEN" ]] || missing+=(CLOUDFLARE_API_TOKEN)
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]] || missing+=(CLOUDFLARE_ACCOUNT_ID)
+          [[ -n "$API_BASE_URL" ]] || missing+=(API_BASE_URL)
+          [[ -n "$API_HEALTH_URL" ]] || missing+=(API_HEALTH_URL)
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing staging secret/variable: %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend for staging
+        env:
+          VITE_API_URL: ${{ vars.API_BASE_URL }}
+        run: npm run build
+
+      - name: Deploy staging Worker
+        working-directory: server
+        run: npx --yes wrangler@4 deploy --env staging
+
+      - name: Check staging Worker health
+        shell: bash
+        run: |
+          for attempt in {1..12}; do
+            status="$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$API_HEALTH_URL" || true)"
+            if [[ "$status" == "200" ]]; then
+              echo "Staging Worker health check returned HTTP 200."
+              exit 0
+            fi
+            echo "Waiting for HTTP 200 from the staging Worker (attempt $attempt/12; received ${status:-no response})."
+            if (( attempt < 12 )); then sleep 5; fi
+          done
+          echo "Staging Worker did not return HTTP 200 from $API_HEALTH_URL." >&2
+          exit 1
+
+      - name: Deploy Cloudflare Pages staging site
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy client/dist --project-name=ai-receptionist-staging --branch=develop
+
+  deploy-production:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    name: Deploy production API and frontend
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check production configuration
+        shell: bash
+        run: |
+          missing=()
+          [[ -n "$CLOUDFLARE_API_TOKEN" ]] || missing+=(CLOUDFLARE_API_TOKEN)
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]] || missing+=(CLOUDFLARE_ACCOUNT_ID)
+          [[ -n "$API_BASE_URL" ]] || missing+=(API_BASE_URL)
+          [[ -n "$API_HEALTH_URL" ]] || missing+=(API_HEALTH_URL)
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing production secret/variable: %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend for production
+        env:
+          VITE_API_URL: ${{ vars.API_BASE_URL }}
+        run: npm run build
+
+      - name: Deploy production Worker
+        working-directory: server
+        run: npx --yes wrangler@4 deploy --env=""
+
+      - name: Check production Worker health
+        shell: bash
+        run: |
+          for attempt in {1..12}; do
+            status="$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$API_HEALTH_URL" || true)"
+            if [[ "$status" == "200" ]]; then
+              echo "Production Worker health check returned HTTP 200."
+              exit 0
+            fi
+            echo "Waiting for HTTP 200 from the production Worker (attempt $attempt/12; received ${status:-no response})."
+            if (( attempt < 12 )); then sleep 5; fi
+          done
+          echo "Production Worker did not return HTTP 200 from $API_HEALTH_URL." >&2
+          exit 1
+
+      - name: Deploy Cloudflare Pages production site
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy client/dist --project-name=ai-receptionist-production --branch=main
