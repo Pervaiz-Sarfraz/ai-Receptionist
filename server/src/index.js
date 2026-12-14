@@ -213,6 +213,10 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 // ─── Health Check ───────────────────────────────────────────────────────────
+app.get('/', (req, res) => {
+  res.json({ name: 'AI Receptionist API', status: 'ok' });
+});
+
 app.get('/health', (req, res) => {
   res.json({
     status: 'ok',
@@ -249,6 +253,10 @@ if (process.env.NODE_ENV === 'production' && process.env.CLOUDFLARE_WORKER !== '
 }
 
 // ─── Global Error Handler ────────────────────────────────────────────────────
+app.use((req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
 app.use((err, req, res, next) => {
   if (err.name === 'MulterError') {
     return res.status(400).json({ error: 'File upload error: ' + err.message });
