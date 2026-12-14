@@ -190,6 +190,19 @@ async function request(method, urlPath, { headers = {}, body } = {}) {
 }
 
 describe('Security Hardening Verification', () => {
+  test('GET / returns the public API status', async () => {
+    const res = await request('GET', '/');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json, { name: 'AI Receptionist API', status: 'ok' });
+  });
+
+  test('Unknown routes return a JSON 404', async () => {
+    const res = await request('GET', '/this-route-does-not-exist');
+    assert.equal(res.status, 404);
+    assert.deepEqual(res.json, { error: 'Not found' });
+    assert.ok(res.headers.get('content-type')?.includes('application/json'));
+  });
+
   test('Security headers are present and X-Powered-By is disabled', async () => {
     const res = await request('GET', '/health');
     assert.equal(res.status, 200);
