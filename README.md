@@ -48,6 +48,10 @@ npm run dev --workspace=server
 npm run dev --workspace=client
 ```
 
+### Local Twilio call testing
+
+> **Note:** Do **not** run `twilio dev-phone` using the same Twilio phone number that the app uses (`TWILIO_PHONE_NUMBER`), because `dev-phone` overwrites that number's `voiceUrl`, `statusCallback`, and `smsUrl` webhooks to point to its own `twil.io` service. Either use a **second** Twilio number with `dev-phone` to dial your app's number, or call your app's Twilio number directly from a **verified phone**.
+
 Run tests and build the client:
 
 ```sh

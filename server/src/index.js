@@ -13,6 +13,7 @@ const { getRateLimitKey } = require('./utils/rate-limit-ip');
 const logger = require('./utils/logger');
 const { initializeDatabase } = require('./db');
 const { startFollowupCron } = require('./services/scheduler');
+const { verifyTwilioWebhooks } = require('./services/twilio');
 const { authenticateSocket } = require('./middleware/auth');
 
 // Routes
@@ -283,6 +284,8 @@ async function start() {
       logger.info(`🚀 AI Receptionist server running on port ${PORT}`);
       logger.info(`📡 WebSocket server ready`);
       logger.info(`🌍 Environment: ${process.env.NODE_ENV}`);
+      // Warn if Twilio's live voiceUrl doesn't match our public webhook base URL
+      verifyTwilioWebhooks().catch(() => {});
       // Start the follow-up cron (runs every 60 seconds)
       startFollowupCron(app);
     });

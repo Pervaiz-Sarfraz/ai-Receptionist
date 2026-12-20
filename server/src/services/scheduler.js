@@ -1,12 +1,30 @@
 const { getSupabase } = require('../db');
-const { sendSMS } = require('./twilio');
+const {
+  sendSMS,
+  isOwnTwilioNumber,
+  getAccountTwilioNumbers,
+  formatTwilioError,
+} = require('./twilio');
 const { generateReminderSMS, generateReviewSMS } = require('./ai');
 const logger = require('../utils/logger');
+
+const MAX_FOLLOWUP_RETRIES = Math.max(1, parseInt(process.env.FOLLOWUP_MAX_RETRIES, 10) || 3);
+const PERMANENT_TWILIO_ERROR_CODES = new Set([21211, 21266, 21408, 21610, 21614, 'OWN_TWILIO_NUMBER']);
+const followupRetryCounts = new Map();
 
 /**
  * Schedule a follow-up task
  */
 async function scheduleFollowups({ businessId, leadId, bookingId, type, scheduledFor, message }) {
+  if (leadId) {
+    const supabase = getSupabase();
+    const { data: lead } = await supabase.from('leads').select('phone').eq('id', leadId).maybeSingle();
+    if (lead?.phone && isOwnTwilioNumber(lead.phone)) {
+      logger.warn(`Skipping scheduling ${type} follow-up: destination ${lead.phone} is our own Twilio number`);
+      return;
+    }
+  }
+
   const supabase = getSupabase();
   const { error } = await supabase.from('followups').insert({
     business_id: businessId,
@@ -17,7 +35,7 @@ async function scheduleFollowups({ businessId, leadId, bookingId, type, schedule
     message,
     status: 'pending',
   });
-  if (error) logger.error('Failed to schedule followup:', error.message);
+  if (error) logger.error(`Failed to schedule followup: ${error.message}`);
 }
 
 /**
@@ -35,6 +53,7 @@ async function processDueFollowups(app) {
 
   if (!dueFollowups?.length) return;
 
+  await getAccountTwilioNumbers();
   logger.info(`Processing ${dueFollowups.length} due follow-ups`);
 
   for (const followup of dueFollowups) {
@@ -42,6 +61,16 @@ async function processDueFollowups(app) {
       const lead = followup.leads;
       const booking = followup.bookings;
       const business = followup.businesses;
+
+      // Reject follow-ups with missing destination or pointing to our own Twilio numbers
+      if (!lead?.phone || isOwnTwilioNumber(lead.phone, [business?.phone])) {
+        logger.warn(
+          `Cancelling follow-up ${followup.id}: destination "${lead?.phone || 'missing'}" matches our own Twilio number or is invalid`
+        );
+        await supabase.from('followups').update({ status: 'cancelled' }).eq('id', followup.id);
+        followupRetryCounts.delete(followup.id);
+        continue;
+      }
 
       let message = followup.message;
 
@@ -54,12 +83,23 @@ async function processDueFollowups(app) {
 
         case 'review':
           if (booking && lead) {
-            // Create review record
-            const { data: review } = await supabase.from('reviews').insert({
-              business_id: business.id,
-              booking_id: booking.id,
-              lead_id: lead.id,
-            }).select().single();
+            // Reuse existing review record if one was created on an earlier attempt
+            let { data: review } = await supabase
+              .from('reviews')
+              .select('*')
+              .eq('booking_id', booking.id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+            if (!review) {
+              const inserted = await supabase.from('reviews').insert({
+                business_id: business.id,
+                booking_id: booking.id,
+                lead_id: lead.id,
+              }).select().single();
+              review = inserted.data;
+            }
             message = generateReviewSMS(business, booking, review.token);
             await supabase.from('bookings').update({ review_sent: true }).eq('id', booking.id);
           }
@@ -79,6 +119,7 @@ async function processDueFollowups(app) {
           if (recentMsg) {
             // They responded, cancel follow-up
             await supabase.from('followups').update({ status: 'cancelled' }).eq('id', followup.id);
+            followupRetryCounts.delete(followup.id);
             continue;
           }
           // Send another nudge
@@ -116,13 +157,27 @@ async function processDueFollowups(app) {
         status: 'sent',
         sent_at: new Date().toISOString(),
       }).eq('id', followup.id);
+      followupRetryCounts.delete(followup.id);
 
       // Real-time update
       const io = app?.get('io');
       if (io) io.to(`business:${business.id}`).emit('followup:sent', { followup, lead });
 
     } catch (err) {
-      logger.error(`Follow-up ${followup.id} failed:`, err.message);
+      const attempts = (followupRetryCounts.get(followup.id) || 0) + 1;
+      followupRetryCounts.set(followup.id, attempts);
+      const errDetail = formatTwilioError(err);
+      const isPermanent = PERMANENT_TWILIO_ERROR_CODES.has(err?.code);
+
+      if (isPermanent || attempts >= MAX_FOLLOWUP_RETRIES) {
+        logger.error(
+          `Follow-up ${followup.id} permanently cancelled (${isPermanent ? 'non-retryable error' : `max retries ${attempts}/${MAX_FOLLOWUP_RETRIES}`}): ${errDetail}`
+        );
+        await supabase.from('followups').update({ status: 'cancelled' }).eq('id', followup.id);
+        followupRetryCounts.delete(followup.id);
+      } else {
+        logger.error(`Follow-up ${followup.id} failed (attempt ${attempts}/${MAX_FOLLOWUP_RETRIES}): ${errDetail}`);
+      }
     }
   }
 }
@@ -136,9 +191,15 @@ function startFollowupCron(app) {
     try {
       await processDueFollowups(app);
     } catch (err) {
-      logger.error('Follow-up cron error:', err.message);
+      logger.error(`Follow-up cron error: ${err.message}`);
     }
   }, 60 * 1000); // Every 60 seconds
 }
 
-module.exports = { scheduleFollowups, processDueFollowups, startFollowupCron };
+module.exports = {
+  scheduleFollowups,
+  processDueFollowups,
+  startFollowupCron,
+  MAX_FOLLOWUP_RETRIES,
+  followupRetryCounts,
+};
