@@ -14,6 +14,8 @@ import CalendarPage from './pages/CalendarPage'
 import MessagesPage from './pages/MessagesPage'
 import ReviewsPage from './pages/ReviewsPage'
 import SettingsPage from './pages/SettingsPage'
+import ProfilePage from './pages/ProfilePage'
+import HelpPage from './pages/HelpPage'
 import ReviewFormPage from './pages/ReviewFormPage'
 
 function ProtectedRoute({ children }) {
@@ -61,6 +63,8 @@ export default function App() {
           <Route path="messages" element={<MessagesPage />} />
           <Route path="reviews" element={<ReviewsPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="profile" element={<ProfilePage />} />
+          <Route path="help" element={<HelpPage />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />
